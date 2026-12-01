@@ -64,4 +64,11 @@ jobs:
       - name: Cargo check (all targets)
         run: cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets
       - name: Cargo unit tests (non-ffmpeg)
-        run: cargo test --manifest-path app/src-tauri/Cargo.toml --bins -- --skip bench_real_file_smoke
+        run: |
+          # Эти тесты запускают настоящий ffmpeg/ffprobe — в CI лежат только
+          # пустые заглушки ресурсов, поэтому проверяются в релизной сборке.
+          cargo test --manifest-path app/src-tauri/Cargo.toml --bins -- \
+            --skip bench_real_file_smoke \
+            --skip exports_blur_with_music_ducking_speed_cover_and_passport \
+            --skip exports_clip_with_burned_subtitles \
+            --skip cancel_kills_running_ffmpeg
