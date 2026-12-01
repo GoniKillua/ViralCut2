@@ -150,13 +150,21 @@ fn run_app() -> Result<(), String> {
         .build(tauri::generate_context!())
         .map_err(|err| format!("ошибка запуска окна: {err}"))?
         .run(|app_handle, event| {
-            /* Клик по иконке в Dock после закрытия окна — снова показываем его. */
-            if let tauri::RunEvent::Reopen { .. } = event {
-                if let Some(window) = app_handle.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
+            /* Клик по иконке в Dock после закрытия окна — снова показываем его.
+               Событие Reopen есть только в macOS-сборке Tauri. */
+            #[cfg(target_os = "macos")]
+            {
+                if let tauri::RunEvent::Reopen { .. } = event {
+                    if let Some(window) = app_handle.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
                 }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (app_handle, event);
             }
         });
     Ok(())
