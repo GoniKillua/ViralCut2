@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](LICENSE)
 [![Platforms](https://img.shields.io/badge/OS-Windows%20x64%20%7C%20macOS%20Intel%20%7C%20Apple%20Silicon-0ea5e9?style=for-the-badge)](https://github.com/vanwild11/ViralCut2/releases)
 
-[⬇️ Скачать v1.0.0](https://github.com/vanwild11/ViralCut2/releases/latest) · [✨ Возможности](#-возможности) · [⚡ GPU и платформы](#-поддержка-gpu-и-платформ) · [🛠 Сборка из исходников](#-сборка-из-исходников)
+[⬇️ Скачать v1.0.1](https://github.com/vanwild11/ViralCut2/releases/latest) · [✨ Возможности](#-возможности) · [⚡ GPU и платформы](#-поддержка-gpu-и-платформ) · [🛠 Сборка из исходников](#-сборка-из-исходников)
 
 </div>
 
@@ -56,9 +56,9 @@ ViralCut2 автоматически тестирует доступные ви�
 
 1. Перейдите на страницу **[Releases](https://github.com/vanwild11/ViralCut2/releases/latest)**.
 2. Скачайте установщик под вашу систему:
-   * **Windows 10 / 11 (64-bit):** `ViralCut2_1.0.0_x64-setup.exe` или `.msi`
-   * **macOS Intel:** `ViralCut2_1.0.0_x64.dmg`
-   * **macOS Apple Silicon (M1–M4):** `ViralCut2_1.0.0_aarch64.dmg`
+   * **Windows 10 / 11 (64-bit):** `ViralCut2_1.0.1_x64-setup.exe` или `.msi`
+   * **macOS Intel:** `ViralCut2_1.0.1_x64.dmg`
+   * **macOS Apple Silicon (M1–M4):** `ViralCut2_1.0.1_aarch64.dmg`
 3. Установите и запустите — FFmpeg, yt-dlp и Whisper уже встроены внутри.
 
 ---
@@ -93,7 +93,7 @@ cargo tauri build --config app/src-tauri/tauri.windows.conf.json
 
 ## 🗺 Планы развития (Roadmap)
 
-- [x] Релиз **v1.0.0** с автосборкой под Windows x64, macOS Intel и Apple Silicon
+- [x] Релиз **v1.0.1** с автосборкой под Windows x64, macOS Intel и Apple Silicon
 - [x] Автоподбор GPU на Windows (NVENC, AMF, QSV, Vulkan, MediaFoundation) + Whisper Vulkan
 - [ ] **Караоке-субтитры** — пословная подсветка и динамическая анимация слов
 - [ ] Менеджер загрузки моделей Whisper прямо из интерфейса

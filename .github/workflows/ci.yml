@@ -44,6 +44,19 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Stub external resources for cargo check
+        shell: bash
+        run: |
+          # Пакеты ffmpeg/yt-dlp/whisper и модель не хранятся в git:
+          # Tauri валидирует пути из bundle.resources ещё на этапе build.rs.
+          mkdir -p app/src-tauri/resources/whisper app/src-tauri/resources/models
+          for f in ffmpeg ffmpeg.exe ffprobe ffprobe.exe yt-dlp yt-dlp.exe vision_scan; do
+            : > "app/src-tauri/resources/$f"
+          done
+          : > app/src-tauri/resources/whisper/whisper-cli
+          : > app/src-tauri/resources/whisper/whisper-cli.exe
+          : > app/src-tauri/resources/models/ggml-small-q5_1.bin
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
@@ -51,4 +64,4 @@ jobs:
       - name: Cargo check (all targets)
         run: cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets
       - name: Cargo unit tests (non-ffmpeg)
-        run: cargo test --manifest-path app/src-tauri/Cargo.toml --lib -- --skip bench_real_file_smoke
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml --bins -- --skip bench_real_file_smoke
