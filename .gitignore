@@ -1,0 +1,31 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Node & frontend build
+node_modules/
+app/web/dist/
+app/web/.vite/
+*.log
+
+# Rust & Tauri build outputs
+**/target/
+app/src-tauri/gen/
+
+# Large platform binaries & Whisper models (downloaded in CI during release build)
+app/src-tauri/resources/ffmpeg
+app/src-tauri/resources/ffmpeg.exe
+app/src-tauri/resources/ffprobe
+app/src-tauri/resources/ffprobe.exe
+app/src-tauri/resources/yt-dlp
+app/src-tauri/resources/yt-dlp.exe
+app/src-tauri/resources/vision_scan
+app/src-tauri/resources/whisper/
+app/src-tauri/resources/whisper-cli
+app/src-tauri/resources/whisper-cli.exe
+app/src-tauri/resources/local_whisper/
+app/src-tauri/resources/models/

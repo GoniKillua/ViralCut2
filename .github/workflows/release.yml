@@ -1,0 +1,173 @@
+name: Release ViralCut2
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64 (NVENC / AMF / QSV / Vulkan / MF / CPU)
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            tauri_config: app/src-tauri/tauri.windows.conf.json
+            mac_arch: ''
+          - label: macOS Intel (x86_64)
+            os: macos-latest
+            target: x86_64-apple-darwin
+            tauri_config: app/src-tauri/tauri.macos.conf.json
+            mac_arch: x86_64
+          - label: macOS Apple Silicon (arm64)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            tauri_config: app/src-tauri/tauri.macos.conf.json
+            mac_arch: arm64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build frontend
+        working-directory: app/web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run test
+          npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+
+      # ── Windows x64 resources (FFmpeg GPL w/ NVENC+AMF+QSV+Vulkan+MF, yt-dlp, whisper.cpp Vulkan) ──
+      - name: Install Vulkan SDK (Windows)
+        if: runner.os == 'Windows'
+        uses: humbletim/setup-vulkan-sdk@v1.4.0
+        with:
+          vulkan-query-version: latest
+          vulkan-use-cache: true
+
+      - name: Prepare Windows resources
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $res = "app/src-tauri/resources"
+          New-Item -ItemType Directory -Force -Path "$res/whisper", "$res/models" | Out-Null
+
+          Write-Host "Downloading FFmpeg (BtbN GPL win64 — NVENC, AMF, QSV, Vulkan, MF, libx264)..."
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile "ffmpeg.zip"
+          Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg_tmp" -Force
+          $binDir = (Get-ChildItem -Path "ffmpeg_tmp" -Directory | Select-Object -First 1).FullName + "/bin"
+          Copy-Item "$binDir/ffmpeg.exe" "$res/ffmpeg.exe" -Force
+          Copy-Item "$binDir/ffprobe.exe" "$res/ffprobe.exe" -Force
+          Remove-Item -Recurse -Force "ffmpeg.zip", "ffmpeg_tmp"
+
+          Write-Host "Verifying Windows FFmpeg GPU encoders:"
+          & "$res/ffmpeg.exe" -hide_banner -encoders | Select-String -Pattern "h264_(nvenc|amf|qsv|vulkan|mf)|libx264"
+
+          Write-Host "Downloading yt-dlp.exe..."
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "$res/yt-dlp.exe"
+
+          Write-Host "Building whisper.cpp (Vulkan + CPU fallback) for Windows x64..."
+          git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git whisper_src
+          cmake -S whisper_src -B whisper_build -G "Visual Studio 17 2022" -A x64 `
+            -DGGML_VULKAN=ON `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DWHISPER_BUILD_TESTS=OFF `
+            -DWHISPER_BUILD_EXAMPLES=ON
+          cmake --build whisper_build --config Release --target whisper-cli -j
+          Copy-Item "whisper_build/bin/Release/whisper-cli.exe" "$res/whisper/whisper-cli.exe" -Force
+          Remove-Item -Recurse -Force "whisper_src", "whisper_build"
+
+          Write-Host "Downloading Whisper small-q5_1 model..."
+          Invoke-WebRequest -Uri "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin" -OutFile "$res/models/ggml-small-q5_1.bin"
+
+      # ── macOS resources (Intel x86_64 & Apple Silicon arm64) ──
+      - name: Prepare macOS resources (${{ matrix.mac_arch }})
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          RES="app/src-tauri/resources"
+          mkdir -p "$RES/whisper" "$RES/models"
+
+          if [ "${{ matrix.mac_arch }}" = "x86_64" ]; then
+            FF_ARCH="amd64"
+            METAL_FLAG="OFF"
+          else
+            FF_ARCH="arm64"
+            METAL_FLAG="ON"
+          fi
+
+          echo "Downloading static FFmpeg/FFprobe for macOS ($FF_ARCH)..."
+          curl -fL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/${FF_ARCH}/release/ffmpeg.zip" -o ffmpeg.zip
+          curl -fL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/${FF_ARCH}/release/ffprobe.zip" -o ffprobe.zip
+          unzip -o ffmpeg.zip -d "$RES"
+          unzip -o ffprobe.zip -d "$RES"
+          chmod +x "$RES/ffmpeg" "$RES/ffprobe"
+          rm -f ffmpeg.zip ffprobe.zip
+          file "$RES/ffmpeg" "$RES/ffprobe"
+
+          echo "Downloading universal yt-dlp_macos..."
+          curl -fL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos" -o "$RES/yt-dlp"
+          chmod +x "$RES/yt-dlp"
+
+          echo "Building whisper.cpp (${{ matrix.mac_arch }}, Metal=$METAL_FLAG)..."
+          git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git whisper_src
+          cmake -S whisper_src -B whisper_build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="${{ matrix.mac_arch }}" \
+            -DGGML_METAL="$METAL_FLAG" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DWHISPER_BUILD_TESTS=OFF \
+            -DWHISPER_BUILD_EXAMPLES=ON
+          cmake --build whisper_build --target whisper-cli -j
+          cp whisper_build/bin/whisper-cli "$RES/whisper/whisper-cli"
+          chmod +x "$RES/whisper/whisper-cli"
+          file "$RES/whisper/whisper-cli"
+          rm -rf whisper_src whisper_build
+
+          echo "Downloading Whisper small-q5_1 model..."
+          curl -fL "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin" -o "$RES/models/ggml-small-q5_1.bin"
+
+      - name: Build Tauri release bundle
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: app
+          tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+          releaseName: 'ViralCut2 ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}'
+          releaseBody: |
+            ## ViralCut2 Release
+            - **Windows x64** (`.exe` / `.msi`): поддержка GPU-рендера (NVIDIA NVENC, AMD AMF, Intel QuickSync, Vulkan Video, MediaFoundation) + CPU fallback; Whisper с ускорением Vulkan + CPU fallback.
+            - **macOS Intel (x86_64)** (`.dmg`): нативная сборка для Mac на Intel.
+            - **macOS Apple Silicon (arm64)** (`.dmg`): нативная сборка для Mac M1/M2/M3/M4.
+          releaseDraft: true
+          prerelease: false
+          args: --target ${{ matrix.target }} --config ${{ matrix.tauri_config }}

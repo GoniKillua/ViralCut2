@@ -1,0 +1,37 @@
+[
+  {
+    "file": "01-lofi-chill.m4a",
+    "title": "Lo-Fi Подкаст",
+    "subtitle": "80 BPM · мягкий бит",
+    "duration": 24.0,
+    "builtin": true
+  },
+  {
+    "file": "02-dark-synth.m4a",
+    "title": "Dark Synth · Бизнес",
+    "subtitle": "100 BPM · кибер-пульс",
+    "duration": 24.0,
+    "builtin": true
+  },
+  {
+    "file": "03-phonk-drive.m4a",
+    "title": "Драйв · Phonk ритм",
+    "subtitle": "120 BPM · динамика",
+    "duration": 24.0,
+    "builtin": true
+  },
+  {
+    "file": "04-deep-ambient.m4a",
+    "title": "Глубокий эмбиент",
+    "subtitle": "Атмосфера без ударных",
+    "duration": 24.0,
+    "builtin": true
+  },
+  {
+    "file": "05-warm-piano.m4a",
+    "title": "Мягкое пианино",
+    "subtitle": "Спокойные аккорды",
+    "duration": 24.0,
+    "builtin": true
+  }
+]

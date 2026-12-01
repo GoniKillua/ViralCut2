@@ -1,0 +1,72 @@
+[
+  {
+    "file": "01-voxel-parkour.mp4",
+    "title": "Воксель-паркур",
+    "tag": "game",
+    "duration": 16.0,
+    "builtin": true
+  },
+  {
+    "file": "02-neon-surf.mp4",
+    "title": "CS Сёрф · Неон",
+    "tag": "game",
+    "duration": 16.0,
+    "builtin": true
+  },
+  {
+    "file": "03-mega-ramp.mp4",
+    "title": "Мега-рампа 3D",
+    "tag": "game",
+    "duration": 16.0,
+    "builtin": true
+  },
+  {
+    "file": "04-subway-runner.mp4",
+    "title": "Рельсовый раннер",
+    "tag": "game",
+    "duration": 16.0,
+    "builtin": true
+  },
+  {
+    "file": "05-marble-race.mp4",
+    "title": "Гонка шариков",
+    "tag": "game",
+    "duration": 16.0,
+    "builtin": true
+  },
+  {
+    "file": "06-kinetic-slice.mp4",
+    "title": "Кинетическая резка",
+    "tag": "satisfying",
+    "duration": 16.0,
+    "builtin": true
+  },
+  {
+    "file": "07-hydraulic-crush.mp4",
+    "title": "Гидравлический пресс",
+    "tag": "satisfying",
+    "duration": 16.0,
+    "builtin": true
+  },
+  {
+    "file": "08-liquid-silk.mp4",
+    "title": "Акриловые волны",
+    "tag": "satisfying",
+    "duration": 16.0,
+    "builtin": true
+  },
+  {
+    "file": "09-night-highway.mp4",
+    "title": "Ночной хайвей Боке",
+    "tag": "bg",
+    "duration": 16.0,
+    "builtin": true
+  },
+  {
+    "file": "10-cyber-particles.mp4",
+    "title": "Тёмный неон · Частицы",
+    "tag": "bg",
+    "duration": 16.0,
+    "builtin": true
+  }
+]
