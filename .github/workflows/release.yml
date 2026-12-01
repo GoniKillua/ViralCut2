@@ -162,7 +162,7 @@ jobs:
         with:
           projectPath: app
           tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
-          releaseName: 'ViralCut2 ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}'
+          releaseName: "ViralCut2 ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}"
           releaseBody: |
             ## ViralCut2 Release
             - **Windows x64** (`.exe` / `.msi`): поддержка GPU-рендера (NVIDIA NVENC, AMD AMF, Intel QuickSync, Vulkan Video, MediaFoundation) + CPU fallback; Whisper с ускорением Vulkan + CPU fallback.
