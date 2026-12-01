@@ -101,6 +101,12 @@ jobs:
           curl.exe -fL --retry 5 --retry-delay 5 --retry-all-errors -o "$res/yt-dlp.exe" "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
           if ($LASTEXITCODE -ne 0) { throw "yt-dlp download failed (curl exit $LASTEXITCODE)" }
 
+      - name: Setup MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Windows resources — whisper.cpp
         if: runner.os == 'Windows'
         shell: pwsh
@@ -113,7 +119,8 @@ jobs:
           git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git whisper_src
           if ($LASTEXITCODE -ne 0) { throw "whisper.cpp clone failed" }
 
-          cmake -S whisper_src -B whisper_build -G "Visual Studio 17 2022" -A x64 `
+          cmake -S whisper_src -B whisper_build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
             -DGGML_VULKAN=ON `
             -DBUILD_SHARED_LIBS=OFF `
             -DWHISPER_BUILD_TESTS=OFF `
@@ -121,16 +128,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             Write-Warning "Vulkan configuration failed — retrying CPU-only"
             Remove-Item -Recurse -Force whisper_build -ErrorAction SilentlyContinue
-            cmake -S whisper_src -B whisper_build -G "Visual Studio 17 2022" -A x64 `
+            cmake -S whisper_src -B whisper_build -G Ninja `
+              -DCMAKE_BUILD_TYPE=Release `
               -DGGML_VULKAN=OFF `
               -DBUILD_SHARED_LIBS=OFF `
               -DWHISPER_BUILD_TESTS=OFF `
               -DWHISPER_BUILD_EXAMPLES=ON
             if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
           }
-          cmake --build whisper_build --config Release --target whisper-cli -j
+          cmake --build whisper_build --target whisper-cli -j
           if ($LASTEXITCODE -ne 0) { throw "whisper.cpp build failed" }
-          Copy-Item "whisper_build/bin/Release/whisper-cli.exe" "$res/whisper/whisper-cli.exe" -Force
+          $exe = Get-ChildItem "whisper_build" -Recurse -Filter "whisper-cli.exe" | Select-Object -First 1
+          if (-not $exe) { throw "whisper-cli.exe not found after build" }
+          Copy-Item $exe.FullName "$res/whisper/whisper-cli.exe" -Force
           Remove-Item -Recurse -Force "whisper_src", "whisper_build"
 
       - name: Windows resources — Whisper model
