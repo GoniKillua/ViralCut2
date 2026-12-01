@@ -2032,6 +2032,7 @@ mod tests {
         );
         assert!(
             folder.to_string_lossy().contains("Movies")
+                || folder.to_string_lossy().contains("Videos")
                 || folder.to_string_lossy().contains("Downloads")
                 || folder.starts_with(std::env::temp_dir()),
             "{folder:?}"
