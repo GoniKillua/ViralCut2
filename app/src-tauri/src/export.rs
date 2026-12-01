@@ -2026,7 +2026,10 @@ mod tests {
     fn default_folder_prefers_movies_but_falls_back() {
         let folder = default_project_dir("Мой проект").expect("папка должна вычисляться");
         // В обычной системе — Movies; в песочнице/без прав — Downloads или temp.
-        assert!(folder.ends_with("ViralCut2/Мой_проект"), "{folder:?}");
+        assert!(
+            folder.ends_with(std::path::Path::new("ViralCut2").join("Мой_проект")),
+            "{folder:?}"
+        );
         assert!(
             folder.to_string_lossy().contains("Movies")
                 || folder.to_string_lossy().contains("Downloads")
