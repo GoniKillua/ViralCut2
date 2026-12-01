@@ -854,11 +854,11 @@ pub fn detect_available_encoders(ffmpeg: &Path) -> Vec<String> {
     } else {
         &[("libx264", "libx264")]
     };
-    for (id, ff_name) in pairs {
-        if *ff_name == "libx264"
+    for &(id, ff_name) in pairs {
+        if ff_name == "libx264"
             || (available.contains(&format!(" {ff_name} ")) && smoke_test_encoder(ffmpeg, ff_name))
         {
-            out.push((*id).to_string());
+            out.push(id.to_string());
         }
     }
     out

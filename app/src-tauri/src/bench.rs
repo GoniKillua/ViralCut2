@@ -95,11 +95,11 @@ fn bench_blocking(path: Option<String>, start_at: f64) -> Result<BenchResult, St
         "h264_mf",
     ]
     .iter()
-    .find(|name| {
+    .find(|&&name| {
         available.contains(&format!(" {name} "))
             && crate::export::smoke_test_encoder(&tc.ffmpeg, name)
     })
-    .map(|name| (*name).to_string())
+    .map(|&name| name.to_string())
     .ok_or_else(|| "на этой машине нет аппаратного H.264-энкодера".to_string())?;
     let cpu = pick(&available, &["libx264", "libopenh264"])
         .ok_or_else(|| "в сборке ffmpeg нет программного H.264-энкодера".to_string())?;

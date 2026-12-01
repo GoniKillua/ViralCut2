@@ -66,7 +66,7 @@ jobs:
       # ── Windows x64 resources (FFmpeg GPL w/ NVENC+AMF+QSV+Vulkan+MF, yt-dlp, whisper.cpp Vulkan) ──
       - name: Install Vulkan SDK (Windows)
         if: runner.os == 'Windows'
-        uses: humbletim/setup-vulkan-sdk@v1.4.0
+        uses: humbletim/setup-vulkan-sdk@v1.2.1
         with:
           vulkan-query-version: latest
           vulkan-use-cache: true
