@@ -132,7 +132,7 @@ fn run_selftest(options: &Options) -> Result<(), String> {
 
     let analysis = analyze::analyze(&toolchain, source, limits, options.top, &mut progress)?;
     println!();
-    println!("ViralCut2 · v1.0.0 · самопроверка");
+    println!("ViralCut2 · v1.0.2 · самопроверка");
     println!("Источник: {}", analysis.media.path);
     println!(
         "Длительность: {:.2} с · {}×{} · {:.2} fps · звук: {}",
