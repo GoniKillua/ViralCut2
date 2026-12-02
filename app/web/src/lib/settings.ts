@@ -1,7 +1,6 @@
 import type { SubsLang } from '@/types';
 
-export type EncoderId =
-  'auto' | 'libx264' | 'videotoolbox' | 'mf' | 'nvenc' | 'amf' | 'qsv' | 'vulkan' | 'openh264';
+export type EncoderId = 'auto' | 'libx264' | 'videotoolbox' | 'mf' | 'nvenc' | 'openh264';
 
 /** Простые настройки, которые не требуют ядра: живут в localStorage. */
 export type AppSettings = {
@@ -24,17 +23,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   encoder: 'auto',
 };
 
-const ENCODERS: EncoderId[] = [
-  'auto',
-  'libx264',
-  'videotoolbox',
-  'mf',
-  'nvenc',
-  'amf',
-  'qsv',
-  'vulkan',
-  'openh264',
-];
+const ENCODERS: EncoderId[] = ['auto', 'libx264', 'videotoolbox', 'mf', 'nvenc', 'openh264'];
 
 export function asEncoder(value: unknown): EncoderId {
   return typeof value === 'string' && (ENCODERS as string[]).includes(value)

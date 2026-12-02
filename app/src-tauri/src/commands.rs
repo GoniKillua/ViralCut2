@@ -5,7 +5,12 @@
 //! а IPC остаётся коротким: push-сообщения из команды в этом WebView оказались
 //! ненадёжными.
 
+pub mod catalog;
+pub mod preview;
+
 use crate::analyze::{self, Analysis};
+pub use catalog::{BuiltinLibraryItem, BuiltinMusicItem, CacheStats};
+pub use preview::PreviewMedia;
 use crate::duration::{self, LengthPreset, MomentLimits};
 use crate::export::{self, ExportOptions, ExportResult, ExportTick};
 use crate::ffmpeg::{ensure_file, Toolchain};
@@ -758,23 +763,8 @@ pub fn aux_status() -> Option<AuxSnapshot> {
     AUX_JOB.lock().ok().and_then(|slot| slot.clone())
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreviewMedia {
-    pub url: String,
-    /// Смещение начала прокси-файла относительно исходника (секунды).
-    /// 0.0 — файл целиком; >0 — быстрый прокси конкретного отрезка.
-    pub offset: f64,
-    pub proxied: bool,
-}
-
-static PROXY_LOCK: Mutex<()> = Mutex::new(());
-
 /// Быстрая подготовка видео для WKWebView / WebView2:
-/// 1) Если видео уже H.264 (8-бит) в MKV/TS/AVI/MP4 — делает мгновенный remux `-c:v copy` (1–2 с на час видео!).
-/// 2) Если видео HEVC (`hev1`) — делает мгновенный remux `-c:v copy -tag:v hvc1` (1–2 с без перекодирования!).
-/// 3) Если видео VP9/AV1 и передан короткий отрезок (`duration <= 240 с`) — перекодирует ТОЛЬКО этот клип (1–2 с!).
-/// 4) Если нужен весь длинный VP9/AV1 ролик — кодирует лёгкий 360p H.264 с живым прогрессом в строке процессов.
+/// прямая отдача Range, мгновенный remux H.264/HEVC или быстрый прокси отрезка.
 #[tauri::command]
 pub async fn prepare_preview(
     path: String,
@@ -783,7 +773,7 @@ pub async fn prepare_preview(
     force_transcode: Option<bool>,
 ) -> Result<PreviewMedia, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let res = build_preview_media(
+        let res = preview::build_preview_media(
             &path,
             start.unwrap_or(0.0),
             duration,
@@ -799,270 +789,6 @@ pub async fn prepare_preview(
     })?
 }
 
-fn build_preview_media(
-    raw_path: &str,
-    start: f64,
-    duration: Option<f64>,
-    force_transcode: bool,
-) -> Result<PreviewMedia, String> {
-    use std::hash::{Hash, Hasher};
-
-    let src = crate::media_server::normalize_fs_path(raw_path);
-    if !src.is_file() {
-        return Err(format!("файл для предпросмотра не найден: {}", src.display()));
-    }
-    let meta = std::fs::metadata(&src).map_err(|e| e.to_string())?;
-    let tc = Toolchain::discover()?;
-    let info = media::probe(&tc, &src)?;
-
-    let ext = src
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let codec = info.video_codec.to_ascii_lowercase();
-    let is_8bit = info
-        .pix_fmt
-        .as_deref()
-        .map(|p| p == "yuv420p" || p == "yuvj420p" || p == "nv12")
-        .unwrap_or(true);
-
-    // Прямая отдача без прокси, если это обычный MP4/MOV/M4V с 8-битным H.264 и нас не просили перекодировать.
-    if !force_transcode && matches!(ext.as_str(), "mp4" | "m4v" | "mov") && codec == "h264" && is_8bit {
-        let url = crate::media_server::register(&src.to_string_lossy())?;
-        return Ok(PreviewMedia {
-            url,
-            offset: 0.0,
-            proxied: false,
-        });
-    }
-
-    let mut base_hasher = std::collections::hash_map::DefaultHasher::new();
-    src.to_string_lossy().hash(&mut base_hasher);
-    meta.len().hash(&mut base_hasher);
-    if let Ok(modified) = meta.modified() {
-        let secs = modified
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        secs.hash(&mut base_hasher);
-    }
-    let file_key = format!("{:016x}", base_hasher.finish());
-    let dir = std::env::temp_dir().join("viralcut2-proxy");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-
-    let full_out = dir.join(format!("{file_key}-full.mp4"));
-    if full_out.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
-        let url = crate::media_server::register(&full_out.to_string_lossy())?;
-        return Ok(PreviewMedia {
-            url,
-            offset: 0.0,
-            proxied: true,
-        });
-    }
-
-    // Попытка №1: мгновенная перепаковка без перекодирования видео (`-c:v copy`) для H.264 и HEVC!
-    // Работает за 1–2 секунды даже на часовых MKV/TS/MOV.
-    if !force_transcode && is_8bit && (codec == "h264" || codec == "hevc") {
-        let _guard = PROXY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if full_out.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
-            let url = crate::media_server::register(&full_out.to_string_lossy())?;
-            return Ok(PreviewMedia { url, offset: 0.0, proxied: true });
-        }
-        set_aux_status("proxy", "Быстрая перепаковка контейнера для предпросмотра…", 15.0);
-        let part = dir.join(format!("{file_key}-remux.{}.part.mp4", std::process::id()));
-        let _ = std::fs::remove_file(&part);
-        let mut cmd = crate::resources::command(&tc.ffmpeg, tc.limits);
-        cmd.args(["-y", "-nostdin", "-loglevel", "error"]);
-        cmd.args(tc.thread_args());
-        cmd.arg("-i").arg(&src);
-        cmd.args(["-map", "0:v:0", "-c:v", "copy"]);
-        if codec == "hevc" {
-            cmd.args(["-tag:v", "hvc1"]);
-        }
-        if info.has_audio {
-            cmd.args(["-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k", "-ac", "2"]);
-        } else {
-            cmd.arg("-an");
-        }
-        cmd.args(["-movflags", "+faststart"]).arg(&part);
-        if let Ok(st) = cmd.status() {
-            if st.success() && part.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
-                let _ = std::fs::rename(&part, &full_out);
-                let url = crate::media_server::register(&full_out.to_string_lossy())?;
-                return Ok(PreviewMedia {
-                    url,
-                    offset: 0.0,
-                    proxied: true,
-                });
-            }
-        }
-        let _ = std::fs::remove_file(&part);
-    }
-
-    // Попытка №2: если запрошен конкретный клип/отрезок (≤ 240 с) — кодируем ТОЛЬКО его за 1–2 секунды!
-    let clip_slice = duration.filter(|&d| d > 0.2 && d <= 240.0 && info.duration > d + 5.0);
-    if let Some(clip_dur) = clip_slice {
-        let clip_start = (start.max(0.0) * 10.0).round() / 10.0;
-        let clip_len = ((clip_dur + 0.5).min(info.duration - clip_start).max(0.5) * 10.0).round() / 10.0;
-        let seg_name = format!(
-            "{file_key}-seg-{}-{}.mp4",
-            (clip_start * 10.0) as u64,
-            (clip_len * 10.0) as u64
-        );
-        let seg_out = dir.join(seg_name);
-        if seg_out.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
-            let url = crate::media_server::register(&seg_out.to_string_lossy())?;
-            return Ok(PreviewMedia {
-                url,
-                offset: clip_start,
-                proxied: true,
-            });
-        }
-
-        let _guard = PROXY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if seg_out.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
-            let url = crate::media_server::register(&seg_out.to_string_lossy())?;
-            return Ok(PreviewMedia {
-                url,
-                offset: clip_start,
-                proxied: true,
-            });
-        }
-
-        set_aux_status(
-            "proxy",
-            format!("Подготовка предпросмотра клипа ({})…", codec.to_uppercase()),
-            10.0,
-        );
-        let part = dir.join(format!("{file_key}-seg.{}.part.mp4", std::process::id()));
-        let _ = std::fs::remove_file(&part);
-        transcode_segment_with_progress(
-            &tc,
-            &src,
-            Some((clip_start, clip_len)),
-            480,
-            &part,
-            clip_len,
-            &codec,
-        )?;
-        std::fs::rename(&part, &seg_out).map_err(|e| e.to_string())?;
-        let url = crate::media_server::register(&seg_out.to_string_lossy())?;
-        return Ok(PreviewMedia {
-            url,
-            offset: clip_start,
-            proxied: true,
-        });
-    }
-
-    // Попытка №3: полный прокси для Свободного редактора (лёгкий 360p @ 24fps + живой процент в статус-баре).
-    let _guard = PROXY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if full_out.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
-        let url = crate::media_server::register(&full_out.to_string_lossy())?;
-        return Ok(PreviewMedia {
-            url,
-            offset: 0.0,
-            proxied: true,
-        });
-    }
-
-    let part = dir.join(format!("{file_key}-full.{}.part.mp4", std::process::id()));
-    let _ = std::fs::remove_file(&part);
-    transcode_segment_with_progress(&tc, &src, None, 360, &part, info.duration, &codec)?;
-    std::fs::rename(&part, &full_out).map_err(|e| e.to_string())?;
-    let url = crate::media_server::register(&full_out.to_string_lossy())?;
-    Ok(PreviewMedia {
-        url,
-        offset: 0.0,
-        proxied: true,
-    })
-}
-
-fn transcode_segment_with_progress(
-    tc: &Toolchain,
-    src: &Path,
-    range: Option<(f64, f64)>,
-    height: u32,
-    part: &Path,
-    expected_dur: f64,
-    codec_label: &str,
-) -> Result<(), String> {
-    let label = if range.is_some() {
-        format!("Подготовка предпросмотра клипа ({} → H.264)", codec_label.to_uppercase())
-    } else {
-        format!("Перекодирование предпросмотра ({} → H.264 {height}p)", codec_label.to_uppercase())
-    };
-    set_aux_status("proxy", format!("{label} · 0%"), 1.0);
-
-    let build_ff_args = |use_hw: bool| -> Vec<String> {
-        let mut args: Vec<String> = vec![
-            "-nostdin".into(),
-            "-hide_banner".into(),
-            "-y".into(),
-            "-loglevel".into(),
-            "error".into(),
-        ];
-        if let Some((ss, dur)) = range {
-            args.push("-ss".into());
-            args.push(format!("{ss:.3}"));
-            args.push("-t".into());
-            args.push(format!("{dur:.3}"));
-        }
-        args.push("-i".into());
-        args.push(src.to_string_lossy().into_owned());
-        args.push("-vf".into());
-        args.push(format!("scale=-2:{height},fps=24"));
-        if use_hw {
-            args.extend(
-                ["-c:v", "h264_videotoolbox", "-b:v", "1500k", "-allow_sw", "1", "-pix_fmt", "yuv420p"]
-                    .into_iter()
-                    .map(String::from),
-            );
-        } else {
-            args.extend(
-                ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p"]
-                    .into_iter()
-                    .map(String::from),
-            );
-        }
-        args.extend(
-            [
-                "-c:a", "aac", "-b:a", "96k", "-ac", "2",
-                "-movflags", "+faststart",
-                "-progress", "pipe:1", "-nostats",
-            ]
-            .into_iter()
-            .map(String::from),
-        );
-        args.push(part.to_string_lossy().into_owned());
-        args
-    };
-
-    if cfg!(target_os = "macos") {
-        let hw_args = build_ff_args(true);
-        let mut cb = |pct: f64| {
-            set_aux_status("proxy", format!("{label} · {:.0}%", pct), pct);
-        };
-        if tc.run_with_progress(&hw_args, expected_dur.max(1.0), &mut cb).is_ok()
-            && part.metadata().map(|m| m.len() > 1024).unwrap_or(false)
-        {
-            return Ok(());
-        }
-        let _ = std::fs::remove_file(part);
-    }
-
-    let sw_args = build_ff_args(false);
-    let mut cb = |pct: f64| {
-        set_aux_status("proxy", format!("{label} · {:.0}%", pct), pct);
-    };
-    tc.run_with_progress(&sw_args, expected_dur.max(1.0), &mut cb)?;
-    if !part.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
-        let _ = std::fs::remove_file(part);
-        return Err("не удалось перекодировать предпросмотр".to_string());
-    }
-    Ok(())
-}
-
 /// Совместимая обёртка для полного прокси.
 #[tauri::command]
 pub async fn preview_proxy(path: String) -> Result<String, String> {
@@ -1076,203 +802,22 @@ pub fn whisper_available() -> bool {
     subs::whisper_available()
 }
 
-/// Список рабочих H.264-энкодеров на текущей машине (для настроек UI).
-#[tauri::command]
-pub async fn available_encoders() -> Vec<String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let Ok(tc) = Toolchain::discover() else {
-            return vec!["auto".to_string(), "libx264".to_string()];
-        };
-        crate::export::detect_available_encoders(&tc.ffmpeg)
-    })
-    .await
-    .unwrap_or_else(|_| vec!["auto".to_string(), "libx264".to_string()])
-}
-
-/// Открыть внешнюю ссылку в системном браузере.
-#[tauri::command]
-pub fn open_url(url: String) -> Result<(), String> {
-    platform::open_url(&url)
-}
-
 /// Проверка существования файла: фронт чистит устаревший путь cookies.
 #[tauri::command]
 pub fn path_exists(path: String) -> bool {
     std::path::Path::new(&path).is_file()
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BuiltinLibraryItem {
-    pub path: String,
-    pub title: String,
-    pub tag: String,
-    pub duration: f64,
-    pub builtin: bool,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct ManifestLibraryEntry {
-    file: String,
-    title: String,
-    tag: String,
-    duration: f64,
-}
-
-fn find_builtin_library_dir() -> Option<PathBuf> {
-    if let Some(raw) = std::env::var_os("VIRALCUT2_LIBRARY_DIR") {
-        let p = PathBuf::from(raw);
-        if p.join("library.json").is_file() {
-            return Some(p);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            for rel in [
-                "../Resources/library",
-                "Resources/library",
-                "library",
-            ] {
-                let cand = exe_dir.join(rel);
-                if cand.join("library.json").is_file() {
-                    return Some(cand);
-                }
-            }
-            let mut cur = Some(exe_dir);
-            for _ in 0..7 {
-                let Some(dir) = cur else { break };
-                for sub in ["app/src-tauri/resources/library", "resources/library"] {
-                    let cand = dir.join(sub);
-                    if cand.join("library.json").is_file() {
-                        return Some(cand);
-                    }
-                }
-                cur = dir.parent();
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        for sub in ["app/src-tauri/resources/library", "resources/library"] {
-            let cand = cwd.join(sub);
-            if cand.join("library.json").is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    None
-}
-
 /// Встроенная офлайн-библиотека вторых видео (Игры, Насыщение, Фоны), поставляемая внутри приложения.
 #[tauri::command]
 pub fn builtin_library() -> Vec<BuiltinLibraryItem> {
-    let Some(dir) = find_builtin_library_dir() else {
-        return Vec::new();
-    };
-    let Ok(raw) = std::fs::read_to_string(dir.join("library.json")) else {
-        return Vec::new();
-    };
-    let Ok(entries) = serde_json::from_str::<Vec<ManifestLibraryEntry>>(&raw) else {
-        return Vec::new();
-    };
-    entries
-        .into_iter()
-        .filter_map(|e| {
-            let full = dir.join(&e.file);
-            if !full.is_file() {
-                return None;
-            }
-            let canon = std::fs::canonicalize(&full).unwrap_or(full);
-            Some(BuiltinLibraryItem {
-                path: canon.to_string_lossy().into_owned(),
-                title: e.title,
-                tag: e.tag,
-                duration: e.duration,
-                builtin: true,
-            })
-        })
-        .collect()
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BuiltinMusicItem {
-    pub path: String,
-    pub title: String,
-    pub subtitle: String,
-    pub duration: f64,
-    pub builtin: bool,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct ManifestMusicEntry {
-    file: String,
-    title: String,
-    subtitle: String,
-    duration: f64,
-}
-
-fn find_builtin_music_dir() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            for rel in ["../Resources/music", "Resources/music", "music"] {
-                let cand = exe_dir.join(rel);
-                if cand.join("music.json").is_file() {
-                    return Some(cand);
-                }
-            }
-            let mut cur = Some(exe_dir);
-            for _ in 0..7 {
-                let Some(dir) = cur else { break };
-                for sub in ["app/src-tauri/resources/music", "resources/music"] {
-                    let cand = dir.join(sub);
-                    if cand.join("music.json").is_file() {
-                        return Some(cand);
-                    }
-                }
-                cur = dir.parent();
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        for sub in ["app/src-tauri/resources/music", "resources/music"] {
-            let cand = cwd.join(sub);
-            if cand.join("music.json").is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    None
+    catalog::load_builtin_library()
 }
 
 /// Встроенные фоновые треки (Lo-Fi, Synth, Phonk, Ambient, Piano) с авто-приглушением под голос.
 #[tauri::command]
 pub fn builtin_music() -> Vec<BuiltinMusicItem> {
-    let Some(dir) = find_builtin_music_dir() else {
-        return Vec::new();
-    };
-    let Ok(raw) = std::fs::read_to_string(dir.join("music.json")) else {
-        return Vec::new();
-    };
-    let Ok(entries) = serde_json::from_str::<Vec<ManifestMusicEntry>>(&raw) else {
-        return Vec::new();
-    };
-    entries
-        .into_iter()
-        .filter_map(|e| {
-            let full = dir.join(&e.file);
-            if !full.is_file() {
-                return None;
-            }
-            let canon = std::fs::canonicalize(&full).unwrap_or(full);
-            Some(BuiltinMusicItem {
-                path: canon.to_string_lossy().into_owned(),
-                title: e.title,
-                subtitle: e.subtitle,
-                duration: e.duration,
-                builtin: true,
-            })
-        })
-        .collect()
+    catalog::load_builtin_music()
 }
 
 /// Выбор своего аудиофайла (MP3 / M4A / WAV / AAC / FLAC) для фоновой музыки.
@@ -1293,59 +838,16 @@ pub async fn pick_music(app: AppHandle) -> Result<Option<String>, String> {
     Ok(chosen.map(|p| p.to_string_lossy().into_owned()))
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CacheStats {
-    pub bytes: u64,
-    pub files: usize,
-}
-
-fn cache_dirs_list() -> Vec<PathBuf> {
-    let tmp = std::env::temp_dir();
-    let mut dirs = vec![
-        tmp.join("viralcut2-proxy"),
-        tmp.join("viralcut2-wave"),
-    ];
-    if let Ok(subs_dir) = subs::ensure_cache_dir() {
-        dirs.push(subs_dir);
-    }
-    dirs
-}
-
 /// Размер временного кэша прокси предпросмотра, звуковых волн и черновиков SRT.
 #[tauri::command]
 pub fn cache_info() -> CacheStats {
-    let mut bytes = 0u64;
-    let mut files = 0usize;
-    for dir in cache_dirs_list() {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                if let Ok(meta) = entry.metadata() {
-                    if meta.is_file() {
-                        bytes = bytes.saturating_add(meta.len());
-                        files += 1;
-                    }
-                }
-            }
-        }
-    }
-    CacheStats { bytes, files }
+    catalog::compute_cache_info()
 }
 
 /// Очистка временного кэша на диске в один клик.
 #[tauri::command]
 pub fn clear_cache() -> Result<CacheStats, String> {
-    for dir in cache_dirs_list() {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
-    }
-    Ok(cache_info())
+    Ok(catalog::run_clear_cache())
 }
 
 /// CPU и RAM для шапки.
@@ -1419,6 +921,12 @@ pub async fn open_folder(path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || platform::open_path(&target))
         .await
         .map_err(|e| format!("не удалось открыть папку: {e}"))?
+}
+
+/// Открывает ссылку в системном браузере (Telegram и т.п.).
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    platform::open_url(&url)
 }
 
 fn video_filters() -> Vec<(String, Vec<String>)> {

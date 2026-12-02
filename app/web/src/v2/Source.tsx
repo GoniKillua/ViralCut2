@@ -17,7 +17,7 @@ import { CompositionPlayer, type CompositionPlayerHandle } from '@/components/Co
 import { invoke, isTauri } from '@/lib/tauri';
 import { awaitJobDone, onJob } from '@/lib/jobs';
 import { deleteProject, listProjects, type RecentProject } from '@/lib/project';
-import { useSession } from '@/state';
+import { useSession } from '@/state/session';
 import { basename, fmtBytes, fmtClock } from '@/lib/format';
 import { useMomentFrame } from './useMomentFrame';
 import { cn } from '@/lib/utils';

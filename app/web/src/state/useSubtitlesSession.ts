@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 
 import { DEMO } from '@/lib/demo';
 import { awaitJobDone } from '@/lib/jobs';
-import { loadSettings, saveSettings, type AppSettings } from '@/lib/settings';
+import { loadSettings, type AppSettings } from '@/lib/settings';
 import { cuesToSrt } from '@/lib/subtitles';
 import { invoke, isTauri } from '@/lib/tauri';
 import type { ClipLook, Cue, Moment, Source, SubsLang, SubsState, TranscriptState } from '@/types';
@@ -32,12 +32,6 @@ export function useSubtitlesSession({
   const [subsLang, setSubsLangState] = useState<SubsLang>(() => loadSettings().subsLang);
   const subsLangRef = useRef(subsLang);
   subsLangRef.current = subsLang;
-
-  /* Язык распознавания — часть настроек: сохраняем сразу при выборе,
-     а не через общий эффект настроек (иначе он пишет устаревшее значение). */
-  useEffect(() => {
-    saveSettings({ subsLang });
-  }, [subsLang]);
 
   const [clipLooks, setClipLooks] = useState<Record<number, Partial<ClipLook>>>({});
   const looksRef = useRef(clipLooks);

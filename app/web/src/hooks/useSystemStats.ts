@@ -1,4 +1,3 @@
-import { listen } from '@tauri-apps/api/event';
 import { useEffect, useState } from 'react';
 
 import { invoke, isTauri } from '@/lib/tauri';
@@ -38,6 +37,7 @@ export function useSystemStats(demo: boolean, intervalMs = 2500) {
     void (async () => {
       /* Ядро пушит stats:update раз в 2 секунды — опрос не нужен. */
       try {
+        const { listen } = await import('@tauri-apps/api/event');
         unlisten = await listen<SystemStats>('stats:update', event => {
           if (!alive) return;
           const value = event.payload as SystemStats | null;

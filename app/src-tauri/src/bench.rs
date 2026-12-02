@@ -41,12 +41,8 @@ enum Input {
 
 fn encode_once(ffmpeg: &PathBuf, encoder: &str, out: &PathBuf, input: &Input) -> Result<u64, String> {
     let start = Instant::now();
-    let is_vulkan = encoder == "h264_vulkan";
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-y", "-v", "error"]);
-    if is_vulkan {
-        cmd.args(["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"]);
-    }
     match input {
         Input::Test => {
             cmd.args(["-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=30"]);
@@ -54,9 +50,6 @@ fn encode_once(ffmpeg: &PathBuf, encoder: &str, out: &PathBuf, input: &Input) ->
         Input::File(path, at) => {
             cmd.args(["-ss", &format!("{at:.2}"), "-i"]).arg(path);
         }
-    }
-    if is_vulkan {
-        cmd.args(["-vf", "format=nv12,hwupload"]);
     }
     cmd.args(["-t", "5", "-c:v", encoder, "-b:v", "8M", "-an"]).arg(out);
     let status = cmd
@@ -86,20 +79,10 @@ fn bench_blocking(path: Option<String>, start_at: f64) -> Result<BenchResult, St
     let tc = Toolchain::discover()?;
     let available = list_encoders(&tc.ffmpeg)?;
 
-    let gpu = [
-        "h264_videotoolbox",
-        "h264_nvenc",
-        "h264_amf",
-        "h264_qsv",
-        "h264_vulkan",
-        "h264_mf",
-    ]
-    .iter()
-    .find(|&&name| {
-        available.contains(&format!(" {name} "))
-            && crate::export::smoke_test_encoder(&tc.ffmpeg, name)
-    })
-    .map(|&name| name.to_string())
+    let gpu = pick(
+        &available,
+        &["h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_mf"],
+    )
     .ok_or_else(|| "на этой машине нет аппаратного H.264-энкодера".to_string())?;
     let cpu = pick(&available, &["libx264", "libopenh264"])
         .ok_or_else(|| "в сборке ffmpeg нет программного H.264-энкодера".to_string())?;

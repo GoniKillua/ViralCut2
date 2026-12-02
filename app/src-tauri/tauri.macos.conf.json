@@ -1,15 +1,12 @@
 {
   "bundle": {
     "targets": ["app", "dmg"],
-    "macOS": {
-      "signingIdentity": "-"
-    },
     "resources": {
       "resources/ffmpeg": "ffmpeg",
       "resources/ffprobe": "ffprobe",
       "resources/yt-dlp": "yt-dlp",
-      "resources/whisper": "whisper",
-      "resources/models": "models"
+      "resources/vision_scan": "vision_scan",
+      "resources/fonts": "fonts"
     }
   }
 }

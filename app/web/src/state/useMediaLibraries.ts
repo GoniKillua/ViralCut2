@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { normalizeMediaPath } from '@/hooks/useMediaUrl';
+import { normalizeMediaPath } from '@/components/CompositionPlayer';
 import { DEMO } from '@/lib/demo';
 import { guessTag } from '@/lib/secondLibrary';
 import { invoke, isTauri } from '@/lib/tauri';

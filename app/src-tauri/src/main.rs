@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! ViralCut2 — файл или ссылка → моменты → вертикальные клипы
+//! ViralCut2 — бета: файл или ссылка → моменты → вертикальные клипы
 //! с субтитрами, всё локально.
 
 mod analyze;
@@ -112,7 +112,6 @@ fn run_app() -> Result<(), String> {
             commands::pick_seconds,
             commands::pick_banner,
             bench::bench_encoders,
-            commands::available_encoders,
             commands::start_analysis,
             commands::start_export,
             commands::cancel_job,
@@ -151,21 +150,13 @@ fn run_app() -> Result<(), String> {
         .build(tauri::generate_context!())
         .map_err(|err| format!("ошибка запуска окна: {err}"))?
         .run(|app_handle, event| {
-            /* Клик по иконке в Dock после закрытия окна — снова показываем его.
-               Событие Reopen есть только в macOS-сборке Tauri. */
             #[cfg(target_os = "macos")]
-            {
-                if let tauri::RunEvent::Reopen { .. } = event {
-                    if let Some(window) = app_handle.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.unminimize();
-                        let _ = window.set_focus();
-                    }
+            if let tauri::RunEvent::Reopen { .. } = event {
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
                 }
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let _ = (app_handle, event);
             }
         });
     Ok(())

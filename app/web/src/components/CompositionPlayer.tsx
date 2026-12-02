@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
-import { normalizeMediaPath, useMediaUrl } from '@/hooks/useMediaUrl';
+import { computeCropZoomBox } from '@/lib/framing';
 import { invoke, isTauri } from '@/lib/tauri';
 import type { Format } from '@/types';
 
@@ -54,6 +54,28 @@ type Props = {
 };
 
 const posterCache = new Map<string, string>();
+
+export function normalizeMediaPath(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('file://localhost')) {
+    try {
+      return decodeURIComponent(trimmed.slice('file://localhost'.length));
+    } catch {
+      return trimmed.slice('file://localhost'.length);
+    }
+  }
+  if (trimmed.startsWith('file://')) {
+    const rest = trimmed.slice('file://'.length);
+    try {
+      return decodeURIComponent(rest);
+    } catch {
+      return rest;
+    }
+  }
+  return trimmed;
+}
 
 function needsImmediateProxy(path: string, codec?: string | null): boolean {
   const ext = path.split('.').pop()?.toLowerCase() ?? '';
@@ -507,11 +529,8 @@ export const CompositionPlayer = forwardRef<CompositionPlayerHandle, Props>(
     const pip = layout === 'pip';
     const isBlur = layout === 'blur';
     const pipSize = pipPercent(format);
-    const safeCropX = Math.max(0, Math.min(100, cropX));
-    const safeCropY = Math.max(0, Math.min(100, cropY));
-    const zoomFactor = isBlur ? 1 : Math.max(1, Math.min(2.5, (cropZoom || 100) / 100));
-    const rx = safeCropX / 100;
-    const ry = safeCropY / 100;
+    const { safeCropX, safeCropY, leftPct, topPct, widthPct, heightPct, objectPosition } =
+      computeCropZoomBox(cropX, cropY, cropZoom, isBlur);
 
     return (
       <div
@@ -591,10 +610,10 @@ export const CompositionPlayer = forwardRef<CompositionPlayerHandle, Props>(
           <div
             style={{
               position: 'absolute',
-              left: `${-rx * (zoomFactor - 1) * 100}%`,
-              top: `${-ry * (zoomFactor - 1) * 100}%`,
-              width: `${zoomFactor * 100}%`,
-              height: `${zoomFactor * 100}%`,
+              left: `${leftPct}%`,
+              top: `${topPct}%`,
+              width: `${widthPct}%`,
+              height: `${heightPct}%`,
               backgroundImage: !isBlur && mainMedia.poster ? `url(${mainMedia.poster})` : undefined,
               backgroundSize: 'cover',
               backgroundPosition: `${safeCropX}% ${safeCropY}%`,
@@ -627,7 +646,7 @@ export const CompositionPlayer = forwardRef<CompositionPlayerHandle, Props>(
                   height: '100%',
                   display: 'block',
                   objectFit: isBlur ? 'contain' : 'cover',
-                  objectPosition: isBlur ? 'center center' : `${safeCropX}% ${safeCropY}%`,
+                  objectPosition,
                   backgroundColor: 'transparent',
                 }}
               />
@@ -806,4 +825,24 @@ function pipPercent(format: Format): { width: string; height: string } {
     default:
       return { width: '25%', height: '25%' };
   }
+}
+
+export function useMediaUrl(rawPath: string | null): string | null {
+  const path = normalizeMediaPath(rawPath);
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!path || !isTauri()) {
+      setUrl(null);
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      const value = await invoke<string>('media_url', { path }).catch(() => null);
+      if (alive) setUrl(value);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [path]);
+  return url;
 }

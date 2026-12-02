@@ -2,7 +2,7 @@ import { Check, Gauge, Trash2, TriangleAlert, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { invoke, isTauri } from '@/lib/tauri';
-import { useSession } from '@/state';
+import { useSession } from '@/state/session';
 import { useSystemStats } from '@/hooks/useSystemStats';
 import { fmtBytes } from '@/lib/format';
 import { DEMO } from '@/lib/demo';
@@ -18,35 +18,18 @@ const RENDER: { id: EncoderId; title: string; note: string; tag?: string; gpu?: 
       {
         id: 'auto',
         title: 'Авто (GPU / CPU)',
-        note: 'автоподбор NVENC / AMD AMF / Intel QSV / Vulkan / MF',
+        note: 'MediaFoundation / NVENC, если доступны',
         tag: 'реком.',
-        gpu: true,
-      },
-      {
-        id: 'nvenc',
-        title: 'GPU · NVIDIA NVENC',
-        note: 'видеокарты GeForce / RTX / GTX',
-        gpu: true,
-      },
-      { id: 'amf', title: 'GPU · AMD AMF', note: 'видеокарты Radeon RX / Vega / RDNA', gpu: true },
-      {
-        id: 'qsv',
-        title: 'GPU · Intel QuickSync',
-        note: 'Intel Arc и встроенная графика UHD / Iris',
-        gpu: true,
-      },
-      {
-        id: 'vulkan',
-        title: 'GPU · Vulkan Video',
-        note: 'универсальный аппаратный H.264 через Vulkan',
         gpu: true,
       },
       {
         id: 'mf',
         title: 'GPU · MediaFoundation',
-        note: 'системный аппаратный H.264 Windows',
+        note: 'аппаратный H.264 Windows',
+        tag: 'быстро',
         gpu: true,
       },
+      { id: 'nvenc', title: 'GPU · NVIDIA NVENC', note: 'для видеокарт GeForce / RTX', gpu: true },
       { id: 'libx264', title: 'CPU · libx264', note: 'универсальный, работает на любом ПК' },
     ]
   : [
@@ -277,15 +260,15 @@ export function SettingsInspector() {
           {IS_WIN ? (
             <>
               <div className="avail">
-                <span>NVENC · AMF · QSV · Vulkan · MF</span>
+                <span>MediaFoundation H.264</span>
                 <span className="st ok">
                   <Check size={11} />
                   GPU
                 </span>
               </div>
               <div className="avail">
-                <span>Whisper (Vulkan / CPU)</span>
-                <span className="st ok">авто</span>
+                <span>NVENC (NVIDIA)</span>
+                <span className="st ok">если есть RTX</span>
               </div>
               <div className="avail">
                 <span>libx264</span>

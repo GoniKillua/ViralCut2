@@ -5,72 +5,25 @@
 //! - 1:1 и 16:9 — второе видео в PiP-углу (низ-право), баннер поверх.
 //! Звук берётся только из основного видео; у второго дорожка не подключается.
 
+pub mod filter_graph;
+pub mod packaging;
+pub mod silence;
+
 use crate::analyze::Moment;
 use crate::ffmpeg::{ensure_file, Toolchain};
 use crate::media::{self, MediaInfo};
 use crate::subs::{self, SubtitleStyle};
+pub use filter_graph::{even, filter_graph_custom_source_with_crop, Format};
+#[cfg(test)]
+pub use filter_graph::{filter_graph, filter_graph_mode, filter_graph_with};
+pub use packaging::{
+    build_clip_description, clock_file, default_project_dir, file_stem, generate_cover_jpeg,
+    png_size, sanitize_file_name,
+};
+pub use silence::detect_voiced_segments;
 use serde::Deserialize;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Format {
-    Vertical,
-    Portrait45,
-    Square,
-    Classic43,
-    Wide,
-    Cinematic219,
-    Portrait34,
-    Portrait23,
-}
-
-impl Format {
-    pub fn parse(raw: &str) -> Result<Format, String> {
-        match raw.trim() {
-            "9:16" | "9x16" | "vertical" => Ok(Format::Vertical),
-            "4:5" | "4x5" => Ok(Format::Portrait45),
-            "1:1" | "1x1" | "square" => Ok(Format::Square),
-            "4:3" | "4x3" => Ok(Format::Classic43),
-            "16:9" | "16x9" | "wide" => Ok(Format::Wide),
-            "21:9" | "21x9" => Ok(Format::Cinematic219),
-            "3:4" | "3x4" => Ok(Format::Portrait34),
-            "2:3" | "2x3" => Ok(Format::Portrait23),
-            other => Err(format!(
-                "неизвестный формат «{other}»: допустимы 9:16, 4:5, 1:1, 4:3, 16:9, 21:9, 3:4, 2:3"
-            )),
-        }
-    }
-
-    pub fn dims(self) -> (u32, u32) {
-        match self {
-            Format::Vertical => (1080, 1920),
-            Format::Portrait45 => (1080, 1350),
-            Format::Square => (1080, 1080),
-            Format::Classic43 => (1440, 1080),
-            Format::Wide => (1920, 1080),
-            Format::Cinematic219 => (2560, 1080),
-            Format::Portrait34 => (1080, 1440),
-            Format::Portrait23 => (1080, 1620),
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Format::Vertical => "9:16",
-            Format::Portrait45 => "4:5",
-            Format::Square => "1:1",
-            Format::Classic43 => "4:3",
-            Format::Wide => "16:9",
-            Format::Cinematic219 => "21:9",
-            Format::Portrait34 => "3:4",
-            Format::Portrait23 => "2:3",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -411,18 +364,7 @@ pub fn export(
     }
 
     let srt_cues = prepare_subtitles(&options.subs)?;
-    let is_auto_req = options
-        .encoder
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.eq_ignore_ascii_case("auto"))
-        .unwrap_or(true);
-    let encoder = if is_auto_req {
-        probe_best_gpu_encoder(&tc.ffmpeg)
-    } else {
-        encoder_name(options.encoder.as_deref())?
-    };
+    let encoder = encoder_name(options.encoder.as_deref())?;
 
     let project = sanitize_file_name(&options.project);
     let project = if project == "clip" && options.project.trim().is_empty() {
@@ -773,122 +715,16 @@ fn encoder_name(raw: Option<&str>) -> Result<&'static str, String> {
         "videotoolbox" | "h264_videotoolbox" => Ok("h264_videotoolbox"),
         "mf" | "mediafoundation" | "h264_mf" => Ok("h264_mf"),
         "nvenc" | "h264_nvenc" => Ok("h264_nvenc"),
-        "amf" | "h264_amf" => Ok("h264_amf"),
-        "qsv" | "h264_qsv" => Ok("h264_qsv"),
-        "vulkan" | "h264_vulkan" => Ok("h264_vulkan"),
         "openh264" | "libopenh264" => Ok("libopenh264"),
         other => Err(format!(
-            "неизвестный энкодер «{other}»: допустимы auto, cpu/libx264, videotoolbox, mf, nvenc, amf, qsv, vulkan, openh264"
+            "неизвестный энкодер «{other}»: допустимы auto, cpu/libx264, videotoolbox, mf, nvenc, openh264"
         )),
     }
-}
-
-static BEST_GPU_ENCODER: OnceLock<&'static str> = OnceLock::new();
-
-/// Одноразовая 1-кадровая проверка, реально ли работает аппаратный энкодер на этой машине.
-pub fn smoke_test_encoder(ffmpeg: &Path, encoder: &str) -> bool {
-    let mut cmd = Command::new(ffmpeg);
-    cmd.args(["-nostdin", "-hide_banner", "-y", "-v", "error"]);
-    if encoder == "h264_vulkan" {
-        cmd.args(["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"]);
-    }
-    cmd.args(["-f", "lavfi", "-i", "color=black:s=256x256:d=0.04", "-frames:v", "1"]);
-    if encoder == "h264_vulkan" {
-        cmd.args(["-vf", "format=nv12,hwupload"]);
-    } else {
-        cmd.args(["-pix_fmt", "yuv420p"]);
-    }
-    cmd.args(["-c:v", encoder]);
-    if encoder == "h264_videotoolbox" {
-        cmd.args(["-allow_sw", "1"]);
-    }
-    cmd.args(["-f", "null", "-"]);
-    cmd.status().map(|s| s.success()).unwrap_or(false)
-}
-
-/// Автоопределение лучшего рабочего GPU-энкодера (кэшируется на время сессии).
-/// На Windows проверяет NVENC → AMD AMF → Intel QSV → Vulkan → MediaFoundation → CPU.
-pub fn probe_best_gpu_encoder(ffmpeg: &Path) -> &'static str {
-    *BEST_GPU_ENCODER.get_or_init(|| {
-        if cfg!(target_os = "macos") {
-            return "h264_videotoolbox";
-        }
-        if !cfg!(target_os = "windows") {
-            return "libx264";
-        }
-        let available = Command::new(ffmpeg)
-            .args(["-hide_banner", "-encoders"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-
-        for candidate in ["h264_nvenc", "h264_amf", "h264_qsv", "h264_vulkan", "h264_mf"] {
-            if available.contains(&format!(" {candidate} ")) && smoke_test_encoder(ffmpeg, candidate) {
-                return candidate;
-            }
-        }
-        "libx264"
-    })
-}
-
-/// Список ID энкодеров (в формате UI), реально доступных на этой машине.
-pub fn detect_available_encoders(ffmpeg: &Path) -> Vec<String> {
-    let available = Command::new(ffmpeg)
-        .args(["-hide_banner", "-encoders"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-
-    let mut out = vec!["auto".to_string()];
-    let pairs: &[(&str, &str)] = if cfg!(target_os = "macos") {
-        &[("videotoolbox", "h264_videotoolbox"), ("libx264", "libx264")]
-    } else if cfg!(target_os = "windows") {
-        &[
-            ("nvenc", "h264_nvenc"),
-            ("amf", "h264_amf"),
-            ("qsv", "h264_qsv"),
-            ("vulkan", "h264_vulkan"),
-            ("mf", "h264_mf"),
-            ("libx264", "libx264"),
-        ]
-    } else {
-        &[("libx264", "libx264")]
-    };
-    for &(id, ff_name) in pairs {
-        if ff_name == "libx264"
-            || (available.contains(&format!(" {ff_name} ")) && smoke_test_encoder(ffmpeg, ff_name))
-        {
-            out.push(id.to_string());
-        }
-    }
-    out
 }
 
 /// Целевая громкость для лент: TikTok/Reels/Shorts ждут около −14 LUFS.
 /// Однопроходный loudnorm держит интеграл ±1 LU на речи; пик ограничен −1,5 dBTP.
 pub const LOUDNORM: &str = "loudnorm=I=-14:TP=-1.5:LRA=11";
-
-/// Папка по умолчанию: ~/Movies/ViralCut2/<проект> (macOS) или ~/Videos/ViralCut2/<проект> (Windows).
-pub fn default_project_dir(project: &str) -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .ok_or_else(|| "не удалось определить домашнюю папку".to_string())?;
-    let home = PathBuf::from(home);
-    let name = sanitize_file_name(project);
-    let videos_dir = if cfg!(target_os = "windows") {
-        "Videos"
-    } else {
-        "Movies"
-    };
-    let preferred = home.join(videos_dir).join("ViralCut2").join(&name);
-    if let Some(dir) = crate::ytdlp::ensure_writable(preferred) {
-        return Ok(dir);
-    }
-    if let Some(dir) = crate::ytdlp::ensure_writable(home.join("Downloads").join("ViralCut2").join(&name)) {
-        return Ok(dir);
-    }
-    Ok(std::env::temp_dir().join("ViralCut2").join(name))
-}
 
 #[allow(dead_code, clippy::too_many_arguments)]
 fn build_args(
@@ -1000,23 +836,17 @@ fn build_args_with_offset_crop(
     encoder: &str,
     output: &Path,
 ) -> Vec<String> {
-    let is_vulkan = encoder == "h264_vulkan";
     let mut args: Vec<String> = vec![
         "-nostdin".into(),
         "-hide_banner".into(),
         "-y".into(),
         "-loglevel".into(),
         "error".into(),
+        "-ss".into(),
+        secs(start),
+        "-i".into(),
+        input.to_string_lossy().into_owned(),
     ];
-    if is_vulkan {
-        for value in ["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"] {
-            args.push(value.into());
-        }
-    }
-    args.push("-ss".into());
-    args.push(secs(start));
-    args.push("-i".into());
-    args.push(input.to_string_lossy().into_owned());
 
     if let Some(path) = second {
         args.push("-stream_loop".into());
@@ -1035,7 +865,7 @@ fn build_args_with_offset_crop(
         args.push(path.to_string_lossy().into_owned());
     }
 
-    let mut graph = filter_graph_custom_source_with_crop(
+    let graph = filter_graph_custom_source_with_crop(
         "0:v",
         format,
         second.is_some(),
@@ -1050,13 +880,10 @@ fn build_args_with_offset_crop(
         crop_x_expr,
         subs_filter,
     );
-    if is_vulkan {
-        graph.push_str(";[v]format=nv12,hwupload[vvk]");
-    }
     args.push("-filter_complex".into());
     args.push(graph);
     args.push("-map".into());
-    args.push(if is_vulkan { "[vvk]".into() } else { "[v]".into() });
+    args.push("[v]".into());
 
     if media.has_audio {
         args.push("-map".into());
@@ -1081,39 +908,19 @@ fn build_args_with_offset_crop(
             args.push(value.into());
         }
     } else {
-        match encoder {
-            "h264_videotoolbox" => {
-                for value in ["-allow_sw", "1"] {
-                    args.push(value.into());
-                }
+        if encoder == "h264_videotoolbox" {
+            for value in ["-allow_sw", "1"] {
+                args.push(value.into());
             }
-            "h264_nvenc" => {
-                for value in ["-preset", "p4"] {
-                    args.push(value.into());
-                }
-            }
-            "h264_amf" => {
-                for value in ["-quality", "balanced"] {
-                    args.push(value.into());
-                }
-            }
-            "h264_qsv" => {
-                for value in ["-preset", "veryfast"] {
-                    args.push(value.into());
-                }
-            }
-            _ => {}
         }
         // Аппаратные энкодеры и OpenH264 работают в режиме битрейта.
         for value in ["-b:v", "8M", "-maxrate", "10M", "-bufsize", "16M"] {
             args.push(value.into());
         }
     }
-    if !is_vulkan {
-        args.push("-pix_fmt".into());
-        args.push("yuv420p".into());
-    }
     for value in [
+        "-pix_fmt",
+        "yuv420p",
         "-r",
         "30",
         "-movflags",
@@ -1159,25 +966,19 @@ fn build_args_advanced(
     encoder: &str,
     output: &Path,
 ) -> Vec<String> {
-    let is_vulkan = encoder == "h264_vulkan";
     let mut args: Vec<String> = vec![
         "-nostdin".into(),
         "-hide_banner".into(),
         "-y".into(),
         "-loglevel".into(),
         "error".into(),
+        "-ss".into(),
+        secs(start),
+        "-t".into(),
+        secs((raw_duration + 0.35).max(0.4)),
+        "-i".into(),
+        input.to_string_lossy().into_owned(),
     ];
-    if is_vulkan {
-        for value in ["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"] {
-            args.push(value.into());
-        }
-    }
-    args.push("-ss".into());
-    args.push(secs(start));
-    args.push("-t".into());
-    args.push(secs((raw_duration + 0.35).max(0.4)));
-    args.push("-i".into());
-    args.push(input.to_string_lossy().into_owned());
 
     let mut next_input = 1usize;
     let comp_norm = composition.trim().to_ascii_lowercase();
@@ -1324,13 +1125,10 @@ fn build_args_advanced(
         false
     };
 
-    if is_vulkan {
-        graph_parts.push("[v]format=nv12,hwupload[vvk]".to_string());
-    }
     args.push("-filter_complex".into());
     args.push(graph_parts.join(";"));
     args.push("-map".into());
-    args.push(if is_vulkan { "[vvk]".into() } else { "[v]".into() });
+    args.push("[v]".into());
 
     if has_audio_out {
         args.push("-map".into());
@@ -1352,38 +1150,18 @@ fn build_args_advanced(
             args.push(value.into());
         }
     } else {
-        match encoder {
-            "h264_videotoolbox" => {
-                for value in ["-allow_sw", "1"] {
-                    args.push(value.into());
-                }
+        if encoder == "h264_videotoolbox" {
+            for value in ["-allow_sw", "1"] {
+                args.push(value.into());
             }
-            "h264_nvenc" => {
-                for value in ["-preset", "p4"] {
-                    args.push(value.into());
-                }
-            }
-            "h264_amf" => {
-                for value in ["-quality", "balanced"] {
-                    args.push(value.into());
-                }
-            }
-            "h264_qsv" => {
-                for value in ["-preset", "veryfast"] {
-                    args.push(value.into());
-                }
-            }
-            _ => {}
         }
         for value in ["-b:v", "8M", "-maxrate", "10M", "-bufsize", "16M"] {
             args.push(value.into());
         }
     }
-    if !is_vulkan {
-        args.push("-pix_fmt".into());
-        args.push("yuv420p".into());
-    }
     for value in [
+        "-pix_fmt",
+        "yuv420p",
         "-r",
         "30",
         "-movflags",
@@ -1398,209 +1176,6 @@ fn build_args_advanced(
     }
     args.push(output.to_string_lossy().into_owned());
     args
-}
-
-/// Находит речевые интервалы внутри отрезка клипа (0..duration), вырезая глухие паузы >= 0.6 с.
-fn detect_voiced_segments(tc: &Toolchain, input: &Path, start: f64, duration: f64) -> Vec<(f64, f64)> {
-    if duration < 2.2 {
-        return vec![(0.0, duration)];
-    }
-    let tmp_wav = std::env::temp_dir().join(format!(
-        "vc2-sil-{}-{}.wav",
-        std::process::id(),
-        (start * 100.0) as u64
-    ));
-    let mut noop = |_p: f64| {};
-    if tc.extract_wav_slice(input, start, duration, &tmp_wav, &mut noop).is_err() {
-        let _ = fs::remove_file(&tmp_wav);
-        return vec![(0.0, duration)];
-    }
-    let Ok(bytes) = fs::read(&tmp_wav) else {
-        let _ = fs::remove_file(&tmp_wav);
-        return vec![(0.0, duration)];
-    };
-    let _ = fs::remove_file(&tmp_wav);
-    if bytes.len() <= 44 + 640 {
-        return vec![(0.0, duration)];
-    }
-    let pcm = &bytes[44..];
-    // Окно 20 мс при 16 кГц mono PCM16 = 320 сэмплов = 640 байт.
-    const WIN_BYTES: usize = 640;
-    let n_wins = pcm.len() / WIN_BYTES;
-    if n_wins < 30 {
-        return vec![(0.0, duration)];
-    }
-    let mut rms: Vec<f64> = Vec::with_capacity(n_wins);
-    for w in 0..n_wins {
-        let chunk = &pcm[w * WIN_BYTES..(w + 1) * WIN_BYTES];
-        let mut sq = 0.0_f64;
-        for pair in chunk.chunks_exact(2) {
-            let s = i16::from_le_bytes([pair[0], pair[1]]) as f64 / 32768.0;
-            sq += s * s;
-        }
-        rms.push((sq / 320.0).sqrt());
-    }
-    let mut sorted = rms.clone();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let floor = sorted[sorted.len() * 15 / 100];
-    let peak = sorted.last().copied().unwrap_or(0.0);
-    if peak <= 0.005 {
-        return vec![(0.0, duration)];
-    }
-    let thr = (floor * 2.4).max(peak * 0.055).max(0.0035);
-
-    // Мягкий запас 140 мс (7 окон) вокруг речи, чтобы не рубить вдохи и согласные.
-    let mut active = vec![false; n_wins];
-    for (i, &val) in rms.iter().enumerate() {
-        if val >= thr {
-            let lo = i.saturating_sub(7);
-            let hi = (i + 7).min(n_wins - 1);
-            for slot in &mut active[lo..=hi] {
-                *slot = true;
-            }
-        }
-    }
-
-    let mut raw_segs: Vec<(f64, f64)> = Vec::new();
-    let mut cur_start: Option<usize> = None;
-    for (i, &on) in active.iter().enumerate() {
-        if on && cur_start.is_none() {
-            cur_start = Some(i);
-        } else if !on {
-            if let Some(s_idx) = cur_start.take() {
-                raw_segs.push((s_idx as f64 * 0.02, i as f64 * 0.02));
-            }
-        }
-    }
-    if let Some(s_idx) = cur_start {
-        raw_segs.push((s_idx as f64 * 0.02, (n_wins as f64 * 0.02).min(duration)));
-    }
-
-    // Склеиваем паузы короче 0.56 с (с учётом 0.28 с запаса это реальные паузы >= 0.6–0.8 с).
-    let mut merged: Vec<(f64, f64)> = Vec::new();
-    for (s, e) in raw_segs {
-        if let Some(last) = merged.last_mut() {
-            if s - last.1 < 0.56 {
-                last.1 = e.min(duration);
-                continue;
-            }
-        }
-        if e - s >= 0.16 {
-            merged.push((s.max(0.0), e.min(duration)));
-        }
-    }
-
-    let kept: f64 = merged.iter().map(|(a, b)| b - a).sum();
-    if merged.len() < 2 || kept < 1.0 || kept > duration - 0.35 || merged.len() > 45 {
-        return vec![(0.0, duration)];
-    }
-    merged
-}
-
-/// Извлекает готовую вертикальную JPEG-обложку ролика (и при необходимости накладывает заголовок-хук).
-fn generate_cover_jpeg(
-    tc: &Toolchain,
-    rendered_mp4: &Path,
-    out_duration: f64,
-    extra_title: Option<&str>,
-    format: Format,
-    out_jpg: &Path,
-) -> Result<(), String> {
-    let sample_t = (0.35_f64).min((out_duration * 0.4).max(0.05));
-    let mut temp_ass: Option<PathBuf> = None;
-    let mut vf_arg: Option<String> = None;
-    if let Some(title) = extra_title.map(str::trim).filter(|s| !s.is_empty()) {
-        let (w, h) = format.dims();
-        let hook = subs::HookOverlay {
-            text: title.to_string(),
-            duration: 5.0,
-            y_percent: 22.0,
-        };
-        if let Ok(Some(ass_path)) = subs::write_clip_ass_with_hook(
-            None,
-            0.0,
-            5.0,
-            &SubtitleStyle::default(),
-            Some(&hook),
-            w,
-            h,
-        ) {
-            vf_arg = Some(subs::burn_filter(&ass_path));
-            temp_ass = Some(ass_path);
-        }
-    }
-
-    let mut cmd = crate::resources::command(&tc.ffmpeg, tc.limits);
-    cmd.args([
-        "-nostdin",
-        "-hide_banner",
-        "-y",
-        "-loglevel",
-        "error",
-        "-ss",
-        &format!("{sample_t:.2}"),
-        "-i",
-    ])
-    .arg(rendered_mp4);
-    if let Some(ref vf) = vf_arg {
-        cmd.args(["-vf", vf]);
-    }
-    cmd.args(["-frames:v", "1", "-q:v", "2"]).arg(out_jpg);
-    let st = cmd.status().map_err(|e| e.to_string());
-    if let Some(ass) = temp_ass {
-        let _ = fs::remove_file(ass);
-    }
-    let st = st?;
-    if !st.success() || !out_jpg.is_file() {
-        return Err("не удалось сохранить обложку".to_string());
-    }
-    Ok(())
-}
-
-/// Собирает готовое описание и хэштеги для публикации в TikTok / Reels / Shorts.
-fn build_clip_description(
-    index: usize,
-    hook_title: Option<&str>,
-    all_cues: Option<&[subs::Cue]>,
-    start: f64,
-    end: f64,
-    project: &str,
-) -> String {
-    let headline = hook_title
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{} · часть {}", project.trim(), index + 1));
-
-    let mut excerpt_words: Vec<String> = Vec::new();
-    let mut tag_candidates: Vec<String> = Vec::new();
-    if let Some(cues) = all_cues {
-        for cue in cues.iter().filter(|c| c.end > start + 0.1 && c.start < end) {
-            if excerpt_words.len() < 22 {
-                for w in cue.text.split_whitespace() {
-                    excerpt_words.push(w.to_string());
-                }
-            }
-            for w in cue.text.split(|ch: char| !ch.is_alphanumeric()) {
-                let low = w.to_lowercase();
-                if low.chars().count() >= 5 && tag_candidates.len() < 4 && !tag_candidates.contains(&low) {
-                    tag_candidates.push(low);
-                }
-            }
-        }
-    }
-
-    let mut hashtags: Vec<String> = tag_candidates.into_iter().map(|t| format!("#{t}")).collect();
-    for base in ["#shorts", "#reels", "#tiktok", "#рек"] {
-        hashtags.push(base.to_string());
-    }
-
-    if excerpt_words.is_empty() {
-        format!("{headline}\n\n{}", hashtags.join(" "))
-    } else {
-        let body: String = excerpt_words.into_iter().take(20).collect::<Vec<_>>().join(" ");
-        format!("{headline}\n\n«{body}…»\n\n{}", hashtags.join(" "))
-    }
 }
 
 /// Читает SRT (вместе с пословными таймкодами `.words.json`), если субтитры включены.
@@ -1625,265 +1200,6 @@ fn prepare_subtitles(options: &SubtitleOptions) -> Result<Option<Vec<subs::Cue>>
     Ok(Some(cues))
 }
 
-/// Строит filter_complex строку. Отдельная функция — её удобно проверять тестом.
-#[allow(dead_code)]
-pub fn filter_graph(
-    format: Format,
-    has_second: bool,
-    banner: Option<(u32, u32)>,
-    banner_x: f64,
-    banner_y: f64,
-) -> String {
-    filter_graph_with(format, has_second, banner, banner_x, banner_y, None)
-}
-
-/// То же, но с необязательным фильтром субтитров в конце цепочки.
-pub fn filter_graph_with(
-    format: Format,
-    has_second: bool,
-    banner: Option<(u32, u32)>,
-    banner_x: f64,
-    banner_y: f64,
-    subs_filter: Option<&str>,
-) -> String {
-    filter_graph_full(format, has_second, banner, banner_x, banner_y, 80.0, 50.0, None, subs_filter)
-}
-
-/// Полный граф фильтров: поддерживает ширину баннера (`banner_scale`, %),
-/// ручной сдвиг кропа (`crop_x`, 0..100) и динамическую траекторию лица (`crop_x_expr`).
-#[allow(clippy::too_many_arguments)]
-pub fn filter_graph_full(
-    format: Format,
-    has_second: bool,
-    banner: Option<(u32, u32)>,
-    banner_x: f64,
-    banner_y: f64,
-    banner_scale: f64,
-    crop_x: f64,
-    crop_x_expr: Option<&str>,
-    subs_filter: Option<&str>,
-) -> String {
-    filter_graph_mode(
-        format,
-        has_second,
-        "",
-        banner,
-        banner_x,
-        banner_y,
-        banner_scale,
-        crop_x,
-        crop_x_expr,
-        subs_filter,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn filter_graph_mode(
-    format: Format,
-    has_second: bool,
-    composition: &str,
-    banner: Option<(u32, u32)>,
-    banner_x: f64,
-    banner_y: f64,
-    banner_scale: f64,
-    crop_x: f64,
-    crop_x_expr: Option<&str>,
-    subs_filter: Option<&str>,
-) -> String {
-    filter_graph_custom_source_with_crop(
-        "0:v",
-        format,
-        has_second,
-        composition,
-        banner,
-        banner_x,
-        banner_y,
-        banner_scale,
-        crop_x,
-        50.0,
-        100.0,
-        crop_x_expr,
-        subs_filter,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn filter_graph_custom_source_with_crop(
-    v_src: &str,
-    format: Format,
-    has_second: bool,
-    composition: &str,
-    banner: Option<(u32, u32)>,
-    banner_x: f64,
-    banner_y: f64,
-    banner_scale: f64,
-    crop_x: f64,
-    crop_y: f64,
-    crop_zoom: f64,
-    crop_x_expr: Option<&str>,
-    subs_filter: Option<&str>,
-) -> String {
-    let (width, height) = format.dims();
-    let mut parts: Vec<String> = Vec::new();
-    let comp = composition.trim().to_ascii_lowercase();
-    let is_blur = comp == "blur";
-    let use_second = has_second && !is_blur;
-    let split = use_second
-        && match comp.as_str() {
-            "dual" => true,
-            "pip" => false,
-            _ => format == Format::Vertical,
-        };
-    let base_h = if split { even(height / 2) } else { height };
-
-    if is_blur {
-        parts.push(format!(
-            "[{v_src}]fps=30,split=2[bg0][fg0];\
-             [bg0]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=22:2,eq=brightness=-0.15[bg];\
-             [fg0]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];\
-             [bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[base0]"
-        ));
-    } else {
-        let cx = if crop_x.is_finite() { crop_x.clamp(0.0, 100.0) } else { 50.0 };
-        let cy = if crop_y.is_finite() { crop_y.clamp(0.0, 100.0) } else { 50.0 };
-        let z = if crop_zoom.is_finite() {
-            (crop_zoom / 100.0).clamp(1.0, 2.5)
-        } else {
-            1.0
-        };
-        let (scale_w, scale_h) = if (z - 1.0).abs() < 0.005 {
-            (width, base_h)
-        } else {
-            (
-                even((width as f64 * z).round() as u32),
-                even((base_h as f64 * z).round() as u32),
-            )
-        };
-        let y_expr = if (cy - 50.0).abs() < 0.1 {
-            format!("(ih-{base_h})/2")
-        } else {
-            format!("(ih-{base_h})*{:.4}", cy / 100.0)
-        };
-        let crop_expr = if let Some(expr) = crop_x_expr.filter(|s| !s.trim().is_empty()) {
-            format!("crop={width}:{base_h}:'{expr}':{y_expr}")
-        } else if (cx - 50.0).abs() < 0.1 && (cy - 50.0).abs() < 0.1 {
-            format!("crop={width}:{base_h}")
-        } else {
-            format!("crop={width}:{base_h}:(iw-{width})*{:.4}:{y_expr}", cx / 100.0)
-        };
-        parts.push(format!(
-            "[{v_src}]scale={scale_w}:{scale_h}:force_original_aspect_ratio=increase,{crop_expr},setsar=1,fps=30[base0]"
-        ));
-    }
-
-    let mut last = "base0".to_string();
-    let mut input_index = 1usize;
-
-    if use_second {
-        let (pip_w, pip_h, x, y) = if split {
-            let bottom_h = height - base_h;
-            (width, even(bottom_h), 0, base_h)
-        } else if format == Format::Vertical {
-            let size = even(width / 3);
-            let pip_h = even(size * 4 / 3);
-            (size, pip_h, width - size - 48, height - pip_h - 320)
-        } else {
-            pip_rect(format)
-        };
-        parts.push(format!(
-            "[{input_index}:v]scale={pip_w}:{pip_h}:force_original_aspect_ratio=increase,crop={pip_w}:{pip_h},setsar=1,fps=30[second]"
-        ));
-        if split {
-            parts.push(format!("[{last}][second]vstack=inputs=2[base1]"));
-        } else {
-            parts.push(format!("[{last}][second]overlay={x}:{y}:eof_action=repeat[base1]"));
-        }
-        last = "base1".to_string();
-        input_index += 1;
-    }
-
-    if let Some((banner_width, banner_height)) = banner {
-        let ratio = if banner_scale.is_finite() {
-            banner_scale.clamp(10.0, 95.0) / 100.0
-        } else {
-            0.4
-        };
-        let mut target_w = even((width as f64 * ratio).round() as u32);
-        let mut target_h = even(
-            (target_w as f64 * banner_height as f64 / banner_width.max(1) as f64).round() as u32,
-        );
-        if target_h > height {
-            let scale = height as f64 / target_h as f64;
-            target_w = even((target_w as f64 * scale).round() as u32);
-            target_h = even(height);
-        }
-
-        let x = clamp_to(
-            (width as f64 * banner_x / 100.0 - target_w as f64 / 2.0).round(),
-            width.saturating_sub(target_w),
-        );
-        let y = clamp_to(
-            (height as f64 * banner_y / 100.0 - target_h as f64 / 2.0).round(),
-            height.saturating_sub(target_h),
-        );
-
-        parts.push(format!(
-            "[{input_index}:v]scale={target_w}:{target_h},setsar=1[banner]"
-        ));
-        parts.push(format!(
-            "[{last}][banner]overlay={x}:{y}:format=auto[based]"
-        ));
-        last = "based".to_string();
-    }
-
-    // Субтитры — последним слоем: они должны быть поверх баннера и PiP.
-    match subs_filter {
-        Some(filter) if !filter.trim().is_empty() => {
-            parts.push(format!("[{last}]{filter},format=yuv420p[v]"));
-        }
-        _ => parts.push(format!("[{last}]format=yuv420p[v]")),
-    }
-
-    parts.join(";")
-}
-
-fn pip_rect(format: Format) -> (u32, u32, u32, u32) {
-    let (width, height) = format.dims();
-    const MARGIN: u32 = 48;
-    match format {
-        Format::Vertical => {
-            let half = even(height / 2);
-            (width, half, 0, height - half)
-        }
-        Format::Square
-        | Format::Portrait45
-        | Format::Classic43
-        | Format::Portrait34
-        | Format::Portrait23 => {
-            let size = even(width / 3);
-            (size, size, width - size - MARGIN, height - size - MARGIN)
-        }
-        Format::Wide | Format::Cinematic219 => {
-            let pip_w = even(width / 4);
-            let pip_h = even(pip_w * 9 / 16);
-            (
-                pip_w,
-                pip_h,
-                width - pip_w - MARGIN,
-                height - pip_h - MARGIN,
-            )
-        }
-    }
-}
-
-fn even(value: u32) -> u32 {
-    (value & !1).max(2)
-}
-
-fn clamp_to(value: f64, max: u32) -> u32 {
-    (value.round() as i64).clamp(0, max as i64) as u32
-}
-
 fn optional_file(raw: Option<&str>, label: &str) -> Result<Option<PathBuf>, String> {
     match raw.map(str::trim).filter(|value| !value.is_empty()) {
         Some(path) => {
@@ -1893,66 +1209,6 @@ fn optional_file(raw: Option<&str>, label: &str) -> Result<Option<PathBuf>, Stri
         }
         None => Ok(None),
     }
-}
-
-fn png_size(path: &Path) -> Result<(u32, u32), String> {
-    let mut file = File::open(path)
-        .map_err(|e| format!("не удалось открыть баннер {}: {e}", path.display()))?;
-    let mut header = [0u8; 24];
-    file.read_exact(&mut header)
-        .map_err(|_| "баннер меньше 24 байт — это не PNG".to_string())?;
-    if &header[0..8] != b"\x89PNG\r\n\x1a\n" {
-        return Err("баннер должен быть PNG с прозрачностью".to_string());
-    }
-    let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
-    let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
-    if width == 0 || height == 0 {
-        return Err("у PNG нулевой размер".to_string());
-    }
-    Ok((width, height))
-}
-
-fn file_stem(path: &Path) -> String {
-    path.file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "clip".to_string())
-}
-
-fn sanitize_file_name(raw: &str) -> String {
-    let mut out = String::new();
-    for ch in raw.trim().chars() {
-        let mapped = if ch.is_alphanumeric() || ch == '-' || ch == '.' {
-            Some(ch)
-        } else if ch == ' ' || !ch.is_control() {
-            Some('_')
-        } else {
-            None
-        };
-        if let Some(value) = mapped {
-            // Схлопываем повторы: «Мой проект / 1» → «Мой_проект_1».
-            if value == '_' && out.ends_with('_') {
-                continue;
-            }
-            out.push(value);
-        }
-    }
-    let trimmed = out.trim_matches(['_', '.']).to_string();
-    let limited: String = trimmed.chars().take(60).collect();
-    if limited.is_empty() {
-        "clip".to_string()
-    } else {
-        limited
-    }
-}
-
-fn clock_file(seconds: f64) -> String {
-    let total = seconds.max(0.0).floor() as u64;
-    format!(
-        "{:02}-{:02}-{:02}",
-        total / 3600,
-        (total % 3600) / 60,
-        total % 60
-    )
 }
 
 fn secs(value: f64) -> String {
@@ -1965,456 +1221,4 @@ fn round(value: f64, digits: i32) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vertical_graph_uses_bottom_half_and_banner() {
-        let graph = filter_graph(Format::Vertical, true, Some((400, 80)), 50.0, 86.0);
-        assert_eq!(graph.matches("scale=1080:960").count(), 2);
-        assert!(graph.contains("scale=1080:960"));
-        assert!(graph.contains("vstack=inputs=2"));
-        assert!(graph.contains("scale=864:172"));
-        assert!(graph.contains("format=yuv420p"));
-    }
-
-    #[test]
-    fn square_graph_uses_pip_corner() {
-        let graph = filter_graph(Format::Square, true, None, 50.0, 86.0);
-        assert!(graph.contains("scale=1080:1080"));
-        assert!(graph.contains("scale=360:360"));
-        assert!(graph.contains("overlay=672:672"));
-    }
-
-    #[test]
-    fn wide_graph_uses_pip_corner() {
-        let graph = filter_graph(Format::Wide, true, None, 50.0, 86.0);
-        assert!(graph.contains("scale=1920:1080"));
-        assert!(graph.contains("scale=480:270"));
-        assert!(graph.contains("overlay=1392:762"));
-    }
-
-    #[test]
-    fn sanitizer_keeps_readable_name() {
-        assert_eq!(sanitize_file_name("Мой проект / 1"), "Мой_проект_1");
-        assert_eq!(sanitize_file_name(""), "clip");
-    }
-
-    #[test]
-    fn clock_formats_hours() {
-        assert_eq!(clock_file(3725.0), "01-02-05");
-    }
-
-    #[test]
-    fn clip_bounds_never_panic_near_the_end() {
-        // Старт ближе 0,2 с к концу: раньше это был panic в clamp.
-        let (start, end, len) = clip_bounds(9.99, 10.0, 10.0).expect("границы должны сжиматься");
-        assert!((start - 9.8).abs() < 0.001);
-        assert!((end - 10.0).abs() < 0.001);
-        assert!((len - 0.2).abs() < 0.001);
-
-        assert!(clip_bounds(0.0, 1.0, 0.1).is_err(), "слишком короткое видео");
-        assert!(clip_bounds(f64::NAN, 1.0, 10.0).is_err());
-
-        let (start, end, len) = clip_bounds(-5.0, 1.0, 10.0).expect("отрицательный старт");
-        assert_eq!(start, 0.0);
-        assert_eq!(end, 1.0);
-        assert_eq!(len, 1.0);
-    }
-
-    #[test]
-    fn default_folder_prefers_movies_but_falls_back() {
-        let folder = default_project_dir("Мой проект").expect("папка должна вычисляться");
-        // В обычной системе — Movies; в песочнице/без прав — Downloads или temp.
-        assert!(
-            folder.ends_with(std::path::Path::new("ViralCut2").join("Мой_проект")),
-            "{folder:?}"
-        );
-        assert!(
-            folder.to_string_lossy().contains("Movies")
-                || folder.to_string_lossy().contains("Videos")
-                || folder.to_string_lossy().contains("Downloads")
-                || folder.starts_with(std::env::temp_dir()),
-            "{folder:?}"
-        );
-    }
-
-    #[test]
-    fn writable_probe_detects_permissions() {
-        let dir = std::env::temp_dir().join("vc-writable-test");
-        assert!(crate::ytdlp::ensure_writable(dir.clone()).is_some());
-        assert!(dir.join(".vc-write-test").exists() == false);
-    }
-
-    #[test]
-    fn build_args_normalizes_loudness_and_skips_audio_when_absent() {
-        let media = MediaInfo {
-            path: "/tmp/vc-source.mp4".into(),
-            duration: 60.0,
-            width: 1920,
-            height: 1080,
-            fps: 30.0,
-            has_audio: true,
-            size_bytes: 1,
-            video_codec: "h264".into(),
-            audio_codec: Some("aac".into()),
-            pix_fmt: Some("yuv420p".into()),
-        };
-        let args = build_args(
-            Path::new("/tmp/vc-source.mp4"),
-            &media,
-            Format::Vertical,
-            0.0,
-            10.0,
-            None,
-            "",
-            None,
-            None,
-            50.0,
-            86.0,
-            40.0,
-            50.0,
-            None,
-            None,
-            "libx264",
-            Path::new("/tmp/vc-out.mp4"),
-        );
-        let joined = args.join(" ");
-        assert!(joined.contains(LOUDNORM), "в экспорте должна быть нормализация: {joined}");
-        assert!(joined.contains("-c:a aac"));
-        assert!(joined.contains("-c:v libx264"));
-        assert!(!joined.contains(" -an "));
-
-        let silent = MediaInfo { has_audio: false, audio_codec: None, ..media.clone() };
-        let args = build_args(
-            Path::new("/tmp/vc-source.mp4"),
-            &silent,
-            Format::Vertical,
-            0.0,
-            10.0,
-            None,
-            "",
-            None,
-            None,
-            50.0,
-            86.0,
-            40.0,
-            50.0,
-            None,
-            None,
-            "libx264",
-            Path::new("/tmp/vc-out.mp4"),
-        );
-        let joined = args.join(" ");
-        assert!(!joined.contains("loudnorm"), "у файла без звука фильтра нет: {joined}");
-        assert!(joined.contains("-an"));
-    }
-
-    #[test]
-    fn subtitle_burn_is_last_filter_layer() {
-        let filter = crate::subs::burn_filter(Path::new("/tmp/vc-clip.ass"));
-        let graph = filter_graph_with(Format::Vertical, false, None, 50.0, 86.0, Some(&filter));
-        assert!(graph.contains("subtitles=filename=/tmp/vc-clip.ass"));
-        let subs_at = graph.find("subtitles=").expect("фильтр субтитров в графе");
-        let format_at = graph.rfind("format=yuv420p").expect("финальный формат");
-        assert!(subs_at < format_at, "субтитры должны идти до yuv420p");
-        assert!(graph.ends_with("[v]"));
-    }
-
-    #[test]
-    fn exports_clip_with_burned_subtitles() {
-        let _guard = crate::ffmpeg::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Ok(tc) = Toolchain::discover() else {
-            return; // тест окружения: без ffmpeg нечего проверять
-        };
-        let dir = std::env::temp_dir().join(format!("viralcut2-test-subs-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("временная папка");
-        let source = dir.join("source.mp4");
-        let second = dir.join("second.mp4");
-        for (path, color) in [(&source, "red"), (&second, "blue")] {
-            let status = std::process::Command::new(&tc.ffmpeg)
-                .args(["-loglevel", "error", "-f", "lavfi", "-i",
-                    &format!("color={color}:s=128x96:d=1"), "-c:v", "libx264"])
-                .arg(path).status().unwrap();
-            assert!(status.success());
-        }
-        let srt = dir.join("clip.srt");
-        fs::write(&srt, "1\n00:00:00,200 --> 00:00:02,000\n Тест\n").expect("srt");
-
-        let options = ExportOptions {
-            input: source.to_string_lossy().into_owned(),
-            project: "test-subs".to_string(),
-            format: "9:16".to_string(),
-            moments: vec![Moment {
-                id: 0,
-                start: 0.0,
-                end: 1.0,
-                duration: 1.0,
-                score: 90,
-                loudness: -20.0,
-                speech_ratio: 1.0,
-                basis: "motion".to_string(),
-                hook: None,
-                reason: None,
-            }],
-            second_video: Some(second.to_string_lossy().into_owned()),
-            composition: "dual".to_string(),
-            clip_subs: [(0, SubtitleStyle { x_percent: 75.0, y_percent: 90.0, ..Default::default() })].into(),
-            banner: None,
-            banner_x: 50.0,
-            banner_y: 86.0,
-            banner_scale: 40.0,
-            output_dir: Some(dir.to_string_lossy().into_owned()),
-            subs: SubtitleOptions {
-                enabled: true,
-                srt: Some(srt.to_string_lossy().into_owned()),
-                ..SubtitleOptions::default()
-            },
-            resource_percent: Some(50),
-            encoder: Some("libx264".to_string()),
-            crop_track: false,
-            crop_x: 50.0,
-            crop_y: 50.0,
-            crop_zoom: 100.0,
-            crop_smooth: 70.0,
-            crop_dead_zone: 8.0,
-            second_random_offset: false,
-            hook_enabled: false,
-            hook_duration: 3.0,
-            hook_y: 18.0,
-            speed: 1.0,
-            music_path: None,
-            music_volume: 22.0,
-            music_ducking: true,
-            trim_silence: false,
-            named_files: false,
-            generate_covers: false,
-        };
-
-        let result = export(&tc, &options, &mut |_| {}).expect("экспорт с субтитрами");
-        assert_eq!(result.files.len(), 1);
-        assert_eq!(result.subtitled_clips, 1);
-        assert_eq!(result.srt_path.as_deref(), Some(srt.to_string_lossy().as_ref()));
-        let file = &result.files[0];
-        let sample = std::process::Command::new(&tc.ffmpeg)
-            .args(["-loglevel", "error", "-ss", "0.5", "-i", &file.path, "-frames:v", "1",
-                "-vf", "scale=108:192", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
-            .output().unwrap();
-        assert!(sample.status.success());
-        let frame = sample.stdout;
-        assert_eq!(frame.len(), 108 * 192 * 3);
-        let top = &frame[0..3];
-        let bottom = &frame[108 * 100 * 3..][..3];
-        assert!(top[0] > 200 && top[2] < 20);
-        assert!(bottom[2] > 200 && bottom[0] < 20);
-        let mut text_pixels = 0;
-        for (index, pixel) in frame.chunks_exact(3).enumerate() {
-            if pixel.iter().all(|v| *v > 150) {
-                let x = index % 108;
-                let y = index / 108;
-                assert!((65..97).contains(&x) && (165..181).contains(&y),
-                    "текст вне заданного места: {x}, {y}");
-                text_pixels += 1;
-            }
-        }
-        assert!(text_pixels > 5, "текст отсутствует на кадре");
-        let info = media::probe(&tc, Path::new(&file.path)).expect("ffprobe читает результат");
-        assert_eq!((info.width, info.height), (1080, 1920));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn encoder_names_are_validated() {
-        assert_eq!(encoder_name(Some("cpu")).unwrap(), "libx264");
-        assert_eq!(encoder_name(Some("videotoolbox")).unwrap(), "h264_videotoolbox");
-        assert_eq!(encoder_name(Some("mf")).unwrap(), "h264_mf");
-        assert_eq!(encoder_name(Some("nvenc")).unwrap(), "h264_nvenc");
-        assert_eq!(encoder_name(Some("amf")).unwrap(), "h264_amf");
-        assert_eq!(encoder_name(Some("qsv")).unwrap(), "h264_qsv");
-        assert_eq!(encoder_name(Some("vulkan")).unwrap(), "h264_vulkan");
-        assert_eq!(encoder_name(Some("openh264")).unwrap(), "libopenh264");
-        assert!(encoder_name(Some("no-such")).is_err());
-        #[cfg(target_os = "macos")]
-        assert_eq!(encoder_name(None).unwrap(), "h264_videotoolbox");
-    }
-
-    #[test]
-    fn formats_parse() {
-        assert_eq!(Format::parse("9:16").unwrap().dims(), (1080, 1920));
-        assert_eq!(Format::parse("4:5").unwrap().dims(), (1080, 1350));
-        assert_eq!(Format::parse("1:1").unwrap().dims(), (1080, 1080));
-        assert_eq!(Format::parse("4:3").unwrap().dims(), (1440, 1080));
-        assert_eq!(Format::parse("16:9").unwrap().dims(), (1920, 1080));
-        assert_eq!(Format::parse("21:9").unwrap().dims(), (2560, 1080));
-        assert_eq!(Format::parse("3:4").unwrap().dims(), (1080, 1440));
-        assert_eq!(Format::parse("2:3").unwrap().dims(), (1080, 1620));
-        assert!(Format::parse("5:7").is_err());
-    }
-
-    #[test]
-    fn blur_mode_builds_split_boxblur_overlay_graph() {
-        let g = filter_graph_mode(
-            Format::Vertical,
-            true,
-            "blur",
-            None,
-            50.0,
-            86.0,
-            40.0,
-            50.0,
-            None,
-            None,
-        );
-        assert!(g.contains("boxblur=22:2"));
-        assert!(g.contains("force_original_aspect_ratio=decrease"));
-        assert!(!g.contains("vstack"), "blur не должен включать 50/50 второго видео");
-    }
-
-    #[test]
-    fn crop_zoom_and_xy_pan_build_exact_ffmpeg_expressions_and_vt_allows_sw() {
-        let g = filter_graph_custom_source_with_crop(
-            "0:v",
-            Format::Vertical,
-            false,
-            "clean",
-            None,
-            50.0,
-            86.0,
-            40.0,
-            25.0,
-            75.0,
-            130.0,
-            None,
-            None,
-        );
-        // 1080 * 1.3 = 1404, 1920 * 1.3 = 2496
-        assert!(g.contains("scale=1404:2496:force_original_aspect_ratio=increase"), "g={g}");
-        assert!(g.contains("crop=1080:1920:(iw-1080)*0.2500:(ih-1920)*0.7500"), "g={g}");
-
-        let media = MediaInfo {
-            path: "/tmp/vc-source.mp4".into(),
-            duration: 10.0,
-            width: 1080,
-            height: 1920,
-            fps: 30.0,
-            has_audio: false,
-            size_bytes: 1,
-            video_codec: "h264".into(),
-            audio_codec: None,
-            pix_fmt: Some("yuv420p".into()),
-        };
-        let vt_args = build_args_with_offset_crop(
-            Path::new("/tmp/vc-source.mp4"),
-            &media,
-            Format::Vertical,
-            0.0,
-            5.0,
-            None,
-            0.0,
-            "clean",
-            None,
-            None,
-            50.0,
-            86.0,
-            40.0,
-            50.0,
-            50.0,
-            100.0,
-            None,
-            None,
-            "h264_videotoolbox",
-            Path::new("/tmp/vc-out.mp4"),
-        );
-        let joined = vt_args.join(" ");
-        assert!(joined.contains("-c:v h264_videotoolbox -allow_sw 1"), "joined={joined}");
-    }
-
-    #[test]
-    fn exports_blur_with_music_ducking_speed_cover_and_passport() {
-        let _guard = crate::ffmpeg::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(tc) = Toolchain::discover() else {
-            return;
-        };
-        let dir = std::env::temp_dir().join(format!("vc2-test-adv-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("temp dir");
-
-        let source = dir.join("wide_talk.mp4");
-        let st = std::process::Command::new(&tc.ffmpeg)
-            .args([
-                "-loglevel", "error",
-                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=1.6",
-                "-f", "lavfi", "-i", "sine=frequency=300:duration=1.6",
-                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
-            ])
-            .arg(&source)
-            .status()
-            .unwrap();
-        assert!(st.success());
-
-        let music = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("resources/music/01-lofi-chill.m4a");
-        assert!(music.is_file(), "встроенный трек должен лежать в resources/music");
-
-        let options = ExportOptions {
-            input: source.to_string_lossy().into_owned(),
-            project: "adv-pack".to_string(),
-            format: "9:16".to_string(),
-            moments: vec![Moment {
-                id: 1,
-                start: 0.0,
-                end: 1.5,
-                duration: 1.5,
-                score: 92,
-                loudness: -18.0,
-                speech_ratio: 0.9,
-                basis: "speech".to_string(),
-                hook: Some("Главный секрет удержания".to_string()),
-                reason: None,
-            }],
-            second_video: None,
-            composition: "blur".to_string(),
-            banner: None,
-            banner_x: 50.0,
-            banner_y: 86.0,
-            banner_scale: 40.0,
-            output_dir: Some(dir.to_string_lossy().into_owned()),
-            subs: SubtitleOptions::default(),
-            clip_subs: Default::default(),
-            resource_percent: Some(60),
-            encoder: Some("libx264".to_string()),
-            crop_track: false,
-            crop_x: 50.0,
-            crop_y: 50.0,
-            crop_zoom: 100.0,
-            crop_smooth: 70.0,
-            crop_dead_zone: 8.0,
-            second_random_offset: false,
-            hook_enabled: true,
-            hook_duration: 2.0,
-            hook_y: 18.0,
-            speed: 1.15,
-            music_path: Some(music.to_string_lossy().into_owned()),
-            music_volume: 25.0,
-            music_ducking: true,
-            trim_silence: false,
-            named_files: true,
-            generate_covers: true,
-        };
-
-        let res = export(&tc, &options, &mut |_| {}).expect("продвинутый экспорт проходит");
-        assert_eq!(res.files.len(), 1);
-        let f = &res.files[0];
-        assert!(f.path.contains("01_Главный_секрет_удержания.mp4"), "имя файла: {}", f.path);
-        assert!(f.cover_path.as_deref().map(|p| Path::new(p).is_file()).unwrap_or(false));
-        assert!(f.description.as_deref().unwrap_or("").contains("#shorts"));
-        assert!(dir.join("ПАСПОРТ_ПАЧКИ.txt").is_file());
-        let info = media::probe(&tc, Path::new(&f.path)).unwrap();
-        assert_eq!((info.width, info.height), (1080, 1920));
-        assert!(info.has_audio);
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

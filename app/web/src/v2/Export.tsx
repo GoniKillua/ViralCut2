@@ -15,7 +15,7 @@ import { CompositionPlayer, type CompositionPlayerHandle } from '@/components/Co
 import { useAssetUrl } from '@/hooks/useAssetUrl';
 import { calcSecondOffset, resolveClipHook } from '@/lib/export';
 import { findActiveCue, subtitlePreviewStyle } from '@/lib/subtitles';
-import { useSession } from '@/state';
+import { useSession } from '@/state/session';
 import { fmtBytes, fmtClock, plural } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { Format } from '@/types';

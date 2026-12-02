@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
 import {
   DEFAULT_COUNT,
@@ -37,12 +46,14 @@ import {
   IDLE_ANALYSIS,
   type SessionValue,
 } from './sessionTypes';
-import { SessionCtx } from './sessionContext';
 import { useAppSettingsState } from './useAppSettingsState';
 import { useExportRunner } from './useExportRunner';
 import { useMediaLibraries } from './useMediaLibraries';
 import { useSubtitlesSession } from './useSubtitlesSession';
 
+export { DEMO_TRANSCRIPT_LINES };
+
+const Ctx = createContext<SessionValue | null>(null);
 const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms));
 
 export function SessionProvider({ children }: { children: ReactNode }) {
@@ -95,8 +106,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   /* 1. Медиабиблиотеки: второе видео (B-roll), музыка и баннер */
   const mediaLib = useMediaLibraries(setNotice);
 
-  /* 2. Настройки приложения: лимит ресурсов, кодировщик, язык интерфейса */
-  const appCfg = useAppSettingsState(setNotice);
+  /* 2. Предварительная инициализация языка субтитров для связки с настройками */
+  const subsStatePlaceholderRef = useRef<SubsLang>('ru');
+  const appCfg = useAppSettingsState(subsStatePlaceholderRef.current, setNotice);
 
   /* 3. Субтитры, Whisper и редактор реплик */
   const subsSession = useSubtitlesSession({
@@ -107,6 +119,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     settingsRef: appCfg.settingsRef,
     setNotice,
   });
+  subsStatePlaceholderRef.current = subsSession.subsLang;
 
   /* 4. Рендер и экспорт пачки клипов */
   const exportRunner = useExportRunner({
@@ -1161,5 +1174,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     ]
   );
 
-  return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useSession(): SessionValue {
+  const value = useContext(Ctx);
+  if (!value) throw new Error('useSession вне SessionProvider');
+  return value;
 }

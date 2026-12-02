@@ -322,33 +322,10 @@ fn run_whisper_wav(
     srt_path: &Path,
     on_pct: &mut dyn FnMut(f64),
 ) -> Result<Vec<Cue>, String> {
-    match run_whisper_once(tc, tools, wav, lang, srt_path, false, on_pct) {
-        Ok(cues) => Ok(cues),
-        Err(first_err) => {
-            if crate::ffmpeg::cancel_requested() {
-                return Err(first_err);
-            }
-            // Если GPU/Vulkan (Windows) или Metal (macOS) не запустился из-за драйвера —
-            // автоматически повторяем распознавание на CPU (-ng).
-            let _ = fs::remove_file(srt_path);
-            run_whisper_once(tc, tools, wav, lang, srt_path, true, on_pct).map_err(|_| first_err)
-        }
-    }
-}
-
-fn run_whisper_once(
-    tc: &Toolchain,
-    tools: &WhisperTools,
-    wav: &Path,
-    lang: &str,
-    srt_path: &Path,
-    no_gpu: bool,
-    on_pct: &mut dyn FnMut(f64),
-) -> Result<Vec<Cue>, String> {
     let prefix = srt_path.with_extension("");
     let prefix_str = prefix.to_string_lossy().into_owned();
     let threads = tc.limits.threads().to_string();
-    let mut args: Vec<String> = vec![
+    let args: Vec<String> = vec![
         "-m".into(),
         tools.model.to_string_lossy().into_owned(),
         "-f".into(),
@@ -362,9 +339,6 @@ fn run_whisper_once(
         prefix_str,
         "-pp".into(),
     ];
-    if no_gpu {
-        args.push("-ng".into());
-    }
 
     let mut child = crate::resources::command(&tools.cli, tc.limits)
         .args(&args)
@@ -1483,28 +1457,16 @@ fn find_whisper_cli() -> Result<PathBuf, String> {
         }
     }
 
-    // 2. whisper.cpp CLI в отдельной папке resources/whisper/ (рядом со своими DLL на Windows).
-    let bundled_whisper = if cfg!(target_os = "windows") {
-        "whisper/whisper-cli.exe"
+    // 2. whisper.cpp CLI (если собран отдельно).
+    let bin = if cfg!(target_os = "windows") {
+        "whisper-cli.exe"
     } else {
-        "whisper/whisper-cli"
+        "whisper-cli"
     };
     let dev_bin = if cfg!(target_os = "windows") {
         ".tools/whisper.cpp/build/bin/whisper-cli.exe"
     } else {
         ".tools/whisper.cpp/build/bin/whisper-cli"
-    };
-    for candidate in candidates(bundled_whisper, dev_bin, &mut tried) {
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-
-    // 3. whisper.cpp CLI напрямую в Resources или PATH.
-    let bin = if cfg!(target_os = "windows") {
-        "whisper-cli.exe"
-    } else {
-        "whisper-cli"
     };
     for candidate in candidates(bin, dev_bin, &mut tried) {
         if candidate.is_file() {
@@ -1560,21 +1522,14 @@ fn find_whisper_model() -> Result<PathBuf, String> {
         }
     }
 
-    // 2. Модели ggml для whisper.cpp (в порядке приоритета).
-    for name in [
-        "ggml-small-q5_1.bin",
-        "ggml-small.bin",
-        "ggml-medium-q5_0.bin",
-        "ggml-large-v3-turbo-q5_0.bin",
-        "ggml-base.bin",
-        "ggml-tiny.bin",
-    ] {
-        let bundled = format!("models/{name}");
-        let dev = format!(".tools/models/{name}");
-        for candidate in candidates(&bundled, &dev, &mut tried) {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
+    // 2. Модель ggml для whisper.cpp.
+    for candidate in candidates(
+        "models/ggml-small-q5_1.bin",
+        ".tools/models/ggml-small-q5_1.bin",
+        &mut tried,
+    ) {
+        if candidate.is_file() {
+            return Ok(candidate);
         }
     }
     Err(format!(

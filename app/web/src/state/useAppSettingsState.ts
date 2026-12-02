@@ -3,10 +3,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEMO } from '@/lib/demo';
 import { clampLimit, loadSettings, saveSettings, type AppSettings } from '@/lib/settings';
 import { invoke, isTauri } from '@/lib/tauri';
-import type { CropState, HookState } from '@/types';
+import type { CropState, HookState, SubsLang } from '@/types';
 import { DEFAULT_CROP } from './sessionTypes';
 
-export function useAppSettingsState(setNotice: (msg: string | null) => void) {
+export function useAppSettingsState(subsLang: SubsLang, setNotice: (msg: string | null) => void) {
   const [settings, setSettings] = useState<AppSettings>(() => {
     const stored = loadSettings();
     return DEMO ? { ...stored, limit: 60 } : stored;
@@ -111,20 +111,27 @@ export function useAppSettingsState(setNotice: (msg: string | null) => void) {
   const [safe, setSafeState] = useState(true);
   const setSafe = useCallback((value: boolean) => setSafeState(value), []);
 
-  /* Сохраняем настройки и мгновенно синхронизируем лимит мощности CPU с Rust-ядром.
-     Язык субтитров живёт в useSubtitlesSession и сохраняется там же. */
+  /* Сохраняем настройки и мгновенно синхронизируем лимит мощности CPU с Rust-ядром. */
   useEffect(() => {
     saveSettings({
       limit: settings.limit,
       uiLang: settings.uiLang,
       cookiesPath: settings.cookiesPath,
       project: settings.project,
+      subsLang,
       encoder: settings.encoder,
     });
     if (isTauri()) {
       void invoke('set_resource_limit', { percent: settings.limit }).catch(() => undefined);
     }
-  }, [settings.limit, settings.uiLang, settings.cookiesPath, settings.project, settings.encoder]);
+  }, [
+    settings.limit,
+    settings.uiLang,
+    settings.cookiesPath,
+    settings.project,
+    settings.encoder,
+    subsLang,
+  ]);
 
   /* Автоочистка устаревшего пути cookies.txt при старте. */
   useEffect(() => {

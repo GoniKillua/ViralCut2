@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 import { CompositionPlayer, type CompositionPlayerHandle } from '@/components/CompositionPlayer';
-import { useSession } from '@/state';
+import { useSession } from '@/state/session';
 import { fmtClock, plural, resampleWaveform } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
