@@ -1,11 +1,15 @@
 {
   "bundle": {
-    "targets": ["nsis", "msi"],
+    "targets": [
+      "nsis",
+      "msi"
+    ],
     "resources": {
       "resources/ffmpeg.exe": "ffmpeg.exe",
       "resources/ffprobe.exe": "ffprobe.exe",
       "resources/yt-dlp.exe": "yt-dlp.exe",
-      "resources/fonts": "fonts"
+      "resources/whisper": "whisper",
+      "resources/models": "models"
     }
   }
 }

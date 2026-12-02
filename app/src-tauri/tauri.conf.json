@@ -43,16 +43,6 @@
     "targets": "all",
     "resources": {
       "resources/fonts": "fonts",
-      "resources/ffmpeg": "ffmpeg",
-      "resources/ffmpeg.exe": "ffmpeg.exe",
-      "resources/ffprobe": "ffprobe",
-      "resources/ffprobe.exe": "ffprobe.exe",
-      "resources/yt-dlp": "yt-dlp",
-      "resources/yt-dlp.exe": "yt-dlp.exe",
-      "resources/vision_scan": "vision_scan",
-      "resources/local_whisper": "local_whisper",
-      "resources/models": "models",
-      "resources/whisper-cli": "whisper-cli",
       "resources/library": "library",
       "resources/music": "music"
     },

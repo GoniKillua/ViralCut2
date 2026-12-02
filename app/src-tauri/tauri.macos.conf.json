@@ -1,12 +1,15 @@
 {
   "bundle": {
-    "targets": ["app", "dmg"],
+    "targets": [
+      "app",
+      "dmg"
+    ],
     "resources": {
       "resources/ffmpeg": "ffmpeg",
       "resources/ffprobe": "ffprobe",
       "resources/yt-dlp": "yt-dlp",
-      "resources/vision_scan": "vision_scan",
-      "resources/fonts": "fonts"
+      "resources/whisper": "whisper",
+      "resources/models": "models"
     }
   }
 }
