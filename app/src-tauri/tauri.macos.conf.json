@@ -1,6 +1,9 @@
 {
   "bundle": {
     "targets": ["app", "dmg"],
+    "macOS": {
+      "signingIdentity": "-"
+    },
     "resources": {
       "resources/ffmpeg": "ffmpeg",
       "resources/ffprobe": "ffprobe",
