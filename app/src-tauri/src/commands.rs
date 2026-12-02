@@ -1089,6 +1089,12 @@ pub async fn available_encoders() -> Vec<String> {
     .unwrap_or_else(|_| vec!["auto".to_string(), "libx264".to_string()])
 }
 
+/// Открыть внешнюю ссылку в системном браузере.
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    platform::open_url(&url)
+}
+
 /// Проверка существования файла: фронт чистит устаревший путь cookies.
 #[tauri::command]
 pub fn path_exists(path: String) -> bool {

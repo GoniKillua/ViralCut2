@@ -124,6 +124,7 @@ fn run_app() -> Result<(), String> {
             commands::pick_srt,
             commands::job_status,
             commands::open_folder,
+            commands::open_url,
             commands::pick_cookies,
             commands::pick_output_dir,
             commands::audio_waveform,

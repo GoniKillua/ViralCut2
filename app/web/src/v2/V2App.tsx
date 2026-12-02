@@ -551,7 +551,6 @@ export function V2App() {
               <Film size={14} strokeWidth={2.2} />
             </div>
             <span className="brandname">ViralCut2</span>
-            <span className="beta">BETA</span>
           </div>
           <div className="tb-project" title={project}>
             {project}
@@ -758,6 +757,30 @@ export function V2App() {
               Проект сохраняется локально
               <SettingsIcon size={13} style={{ marginLeft: 'auto' }} />
             </div>
+            <a
+              className="rail-tg"
+              href="https://t.me/ivanAI22"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Открыть Telegram-канал @ivanAI22"
+              onClick={e => {
+                if (isTauri()) {
+                  e.preventDefault();
+                  void invoke('open_url', { url: 'https://t.me/ivanAI22' }).catch(() => undefined);
+                }
+              }}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path d="M21.94 4.66c.29-1.22-.43-1.7-1.24-1.4L2.6 10.25c-1.23.48-1.21 1.18-.22 1.49l4.63 1.45 10.74-6.77c.51-.31.97-.14.59.2L9.65 14.5l-.33 4.86c.48 0 .69-.22.96-.48l2.31-2.24 4.8 3.54c.88.49 1.52.24 1.74-.82l2.81-14.7Z" />
+              </svg>
+              <span>Telegram · @ivanAI22</span>
+            </a>
           </aside>
 
           {/* ---------- сцена композиции ---------- */}

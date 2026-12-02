@@ -136,16 +136,6 @@
   font-weight: 650;
   letter-spacing: -0.01em;
 }
-.v2 .beta {
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #ffb69c;
-  background: #2a1710;
-  border: 1px solid #492315;
-  padding: 2px 5px;
-  border-radius: 4px;
-}
 .v2 .crumbs {
   position: absolute;
   left: 50%;
@@ -491,6 +481,24 @@
 .v2 .rail-foot .i {
   margin-left: auto;
   color: var(--v2-text3);
+}
+.v2 .rail-tg {
+  padding: 8px 16px 10px;
+  border-top: 1px solid #161a22;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #7dd3fc;
+  text-decoration: none;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+.v2 .rail-tg:hover {
+  background: rgba(56, 189, 248, 0.08);
+  color: #bae6fd;
 }
 .v2 .stage {
   flex: 1;
