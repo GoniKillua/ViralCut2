@@ -5,14 +5,17 @@
 
 mod analyze;
 mod bench;
+mod bot;
 mod commands;
 mod duration;
 mod export;
 mod facecrop;
 mod ffmpeg;
+mod integrations;
 mod media;
 mod media_server;
 mod platform;
+mod publish;
 mod resources;
 mod selftest;
 mod subs;
@@ -76,6 +79,8 @@ fn run_app() -> Result<(), String> {
                     std::thread::sleep(std::time::Duration::from_millis(120));
                 }
             });
+            /* Telegram-бот: стартует сам, если включён в настройках. */
+            bot::restart();
             let stats_handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 let _ = stats_handle.emit("stats:update", crate::resources::stats());
@@ -146,6 +151,14 @@ fn run_app() -> Result<(), String> {
             commands::aux_status,
             commands::analyze_face_crop,
             commands::qa_dump,
+            integrations::integrations_get,
+            integrations::integrations_save,
+            integrations::youtube_connect,
+            integrations::tiktok_connect,
+            integrations::instagram_check,
+            integrations::publish_clip,
+            bot::bot_status,
+            bot::bot_restart,
         ])
         .build(tauri::generate_context!())
         .map_err(|err| format!("ошибка запуска окна: {err}"))?

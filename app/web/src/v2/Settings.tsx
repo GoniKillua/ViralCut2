@@ -9,6 +9,8 @@ import { DEMO } from '@/lib/demo';
 import { cn } from '@/lib/utils';
 import type { EncoderId } from '@/lib/settings';
 
+import { IntegrationsSection } from './Integrations';
+
 const IS_WIN =
   typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent);
 const OS_LABEL = IS_WIN ? 'Windows' : 'macOS';
@@ -193,6 +195,8 @@ export function SettingsStage() {
             трекинг лица.
           </div>
         </div>
+
+        <IntegrationsSection />
       </div>
     </>
   );

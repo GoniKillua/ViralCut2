@@ -21,11 +21,11 @@ pub use packaging::{
     png_size, sanitize_file_name,
 };
 pub use silence::detect_voiced_segments;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportOptions {
     pub input: String,
@@ -116,7 +116,7 @@ pub struct ExportOptions {
     pub generate_covers: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleOptions {
     #[serde(default)]

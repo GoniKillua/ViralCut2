@@ -79,7 +79,25 @@ struct Job {
 
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 
+/// Идёт ли задача, запущенная из интерфейса (для Telegram-бота).
+pub fn gui_busy() -> bool {
+    JOB.lock()
+        .ok()
+        .is_some_and(|slot| slot.as_ref().is_some_and(|job| !job.done))
+}
+
+/// Текст текущей задачи интерфейса, если она идёт.
+pub fn gui_job_message() -> Option<String> {
+    let slot = JOB.lock().ok()?;
+    slot.as_ref()
+        .filter(|job| !job.done)
+        .map(|job| format!("{} · {:.0}%", job.message, job.percent))
+}
+
 fn begin_job(phase: &str, message: &str) -> Result<(), String> {
+    if crate::bot::is_busy() {
+        return Err("Сейчас работает Telegram-бот — дождитесь окончания (или /cancel в боте)".into());
+    }
     crate::ffmpeg::clear_cancel();
     let mut slot = JOB.lock().map_err(|_| "Статус задачи недоступен")?;
     if slot.as_ref().is_some_and(|job| !job.done) {
@@ -401,6 +419,8 @@ pub fn start_export(mut options: ExportOptions) -> Result<(), String> {
     let limit = ResourceLimit::from_option(options.resource_percent)?;
     let toolchain = Toolchain::discover_with(limit)?;
     begin_job("export", "Экспорт…")?;
+    /* Бот режет клипы в том же оформлении, что и последний экспорт из интерфейса. */
+    crate::bot::remember_export_preset(&options);
     let spawned = std::thread::Builder::new()
         .name("viralcut2-export".to_string())
         .spawn(move || {
