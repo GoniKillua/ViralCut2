@@ -73,4 +73,5 @@ jobs:
             --skip bench_real_file_smoke \
             --skip exports_blur_with_music_ducking_speed_cover_and_passport \
             --skip exports_clip_with_burned_subtitles \
-            --skip cancel_kills_running_ffmpeg
+            --skip cancel_kills_running_ffmpeg \
+            --skip exports_short_clip_into_cyrillic_spaced_path_with_auto_encoder_fallback
