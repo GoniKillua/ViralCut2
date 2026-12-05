@@ -101,6 +101,9 @@ pub struct Integrations {
     pub instagram: InstagramSettings,
     pub tiktok: TiktokSettings,
     pub posting: PostingSettings,
+    /// Прокси вручную (`http://127.0.0.1:7890`, `socks5://…`, `direct`).
+    /// Пусто — системный прокси Windows / переменные окружения.
+    pub proxy: String,
 }
 
 static CACHE: Mutex<Option<Integrations>> = Mutex::new(None);
@@ -238,6 +241,9 @@ pub struct IntegrationsView {
     pub tiktok_redirect_uri: String,
 
     pub posting: PostingSettings,
+    pub proxy: String,
+    /// Прокси, который реально используется (с учётом системного).
+    pub proxy_active: Option<String>,
 }
 
 fn hint(token: &str) -> String {
@@ -291,6 +297,8 @@ pub fn view() -> IntegrationsView {
         tiktok_redirect_uri: crate::publish::tiktok::REDIRECT_URI.to_string(),
 
         posting: cfg.posting.clone(),
+        proxy: cfg.proxy.clone(),
+        proxy_active: crate::publish::net::effective_proxy(),
     }
 }
 
@@ -321,6 +329,7 @@ pub struct IntegrationsPatch {
     pub tiktok_disconnect: Option<bool>,
 
     pub posting: Option<PostingSettings>,
+    pub proxy: Option<String>,
 }
 
 fn set_secret(target: &mut String, value: Option<String>) {
@@ -407,6 +416,9 @@ pub fn apply_patch(patch: IntegrationsPatch) -> Result<Integrations, String> {
             cfg.tiktok.open_id.clear();
         }
 
+        if let Some(proxy) = patch.proxy {
+            cfg.proxy = proxy.trim().to_string();
+        }
         if let Some(mut posting) = patch.posting {
             posting.bot_top = posting.bot_top.clamp(1, 20);
             posting.interval_minutes = posting.interval_minutes.min(24 * 60);

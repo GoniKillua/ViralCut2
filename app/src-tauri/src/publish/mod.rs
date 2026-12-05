@@ -4,6 +4,7 @@
 //! блокирующие (ureq): их зовут из фоновых потоков бота или `spawn_blocking`.
 
 pub mod instagram;
+pub mod net;
 pub mod oauth;
 pub mod tiktok;
 pub mod youtube;
@@ -178,7 +179,7 @@ pub fn title_from_caption(caption: &str) -> String {
 // ── HTTP-помощники ───────────────────────────────────────────────────────────
 
 pub fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    net::builder()
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(300))
         .timeout_write(Duration::from_secs(600))

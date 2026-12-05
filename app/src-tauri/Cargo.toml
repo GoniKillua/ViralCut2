@@ -15,7 +15,7 @@ serde_json = "1"
 base64 = "0.22"
 sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
 # Telegram-бот и автопостинг (HTTPS через rustls, без OpenSSL).
-ureq = { version = "2.12", features = ["json"] }
+ureq = { version = "2.12", features = ["json", "socks-proxy"] }
 sha2 = "0.10"
 getrandom = "0.2"
 urlencoding = "2"

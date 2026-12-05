@@ -195,7 +195,7 @@ fn command_menu() -> Value {
 // ── Telegram Bot API ─────────────────────────────────────────────────────────
 
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    crate::publish::net::builder()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(timeout)
         .timeout_write(Duration::from_secs(600))
@@ -213,7 +213,14 @@ fn clean_error(token: &str, err: ureq::Error) -> String {
                 .unwrap_or(body);
             format!("Telegram {code}: {description}")
         }
-        ureq::Error::Transport(t) => format!("нет связи с Telegram: {t}"),
+        ureq::Error::Transport(t) => match crate::publish::net::effective_proxy() {
+            Some(proxy) => format!(
+                "нет связи с Telegram через прокси {proxy}: {t}. Проверьте, что VPN-клиент запущен"
+            ),
+            None => format!(
+                "нет связи с Telegram: {t}. Если Telegram открывается только с VPN — включите в VPN-клиенте \"системный прокси\" или TUN, либо впишите адрес прокси в настройках"
+            ),
+        },
     };
     text.replace(token, "***")
 }

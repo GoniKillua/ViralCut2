@@ -44,6 +44,8 @@ type View = {
   tiktokUsername: string;
   tiktokRedirectUri: string;
   posting: Posting;
+  proxy: string;
+  proxyActive: string | null;
 };
 
 const LENGTHS = ['15-30', '30-60', '30-90', '60-90', '90-180'];
@@ -117,6 +119,7 @@ export function IntegrationsSection() {
   const [igUser, setIgUser] = useState('');
   const [ttKey, setTtKey] = useState('');
   const [ttSecret, setTtSecret] = useState('');
+  const [proxy, setProxy] = useState('');
   const [posting, setPosting] = useState<Posting | null>(null);
 
   const adopt = useCallback((v: View | null) => {
@@ -126,6 +129,7 @@ export function IntegrationsSection() {
     setIgUser(v.instagramUserId);
     setTtKey(v.tiktokClientKey);
     setPosting(v.posting);
+    setProxy(v.proxy);
   }, []);
 
   useEffect(() => {
@@ -168,6 +172,7 @@ export function IntegrationsSection() {
       tiktokClientKey: ttKey,
       tiktokClientSecret: ttSecret,
       posting,
+      proxy,
     });
     if (ok) {
       setTgToken('');
@@ -248,6 +253,20 @@ export function IntegrationsSection() {
               Откройте бота в Telegram и отправьте: <b>/start {view.telegramPairCode}</b>
             </span>
           )}
+        </div>
+        <Field label="Прокси / VPN (пусто — как в Windows; direct — без прокси)">
+          <input
+            style={inputStyle}
+            value={proxy}
+            onChange={e => setProxy(e.target.value)}
+            placeholder="http://127.0.0.1:7890 или socks5://127.0.0.1:7891"
+            autoComplete="off"
+          />
+        </Field>
+        <div className="sec-sub" style={{ marginTop: 6 }}>
+          Сейчас соединение идёт{' '}
+          {view.proxyActive ? <b>через {view.proxyActive}</b> : <b>напрямую</b>}. Если Telegram у
+          вас работает только с VPN, держите VPN-клиент запущенным.
         </div>
       </div>
 
