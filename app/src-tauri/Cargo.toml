@@ -14,3 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
+# Детектор лиц YuNet без OpenCV/DLL (портировано из boCut).
+tract-onnx = "0.21"
+# HTTP-клиент для автопостинга через Zernio API (rustls, без OpenSSL).
+ureq = { version = "2", features = ["json"] }

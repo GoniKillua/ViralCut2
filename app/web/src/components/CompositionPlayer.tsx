@@ -19,7 +19,7 @@ type Props = {
   second?: string | null;
   /** Смещение старта второго видео (сек) для анти-дубликата пачки — 1:1 с экспортом. */
   secondOffset?: number;
-  layout: 'clean' | 'blur' | 'dual' | 'pip';
+  layout: 'clean' | 'blur' | 'dual' | 'pip' | 'webcam' | 'full';
   format: Format;
   start?: number;
   end?: number;
@@ -215,7 +215,7 @@ export const CompositionPlayer = forwardRef<CompositionPlayerHandle, Props>(
       path,
       second,
       secondOffset = 0,
-      layout,
+      layout: layoutProp,
       format,
       start = 0,
       end,
@@ -238,6 +238,9 @@ export const CompositionPlayer = forwardRef<CompositionPlayerHandle, Props>(
     },
     ref
   ) {
+    /* Живое превью новых раскладок: «Фулл + залипалка» ≈ 50/50, сплит вебки — отдельная
+       статичная схема в инспекторе, а в плеере показываем исходник целиком. */
+    const layout = layoutProp === 'full' ? 'dual' : layoutProp === 'webcam' ? 'blur' : layoutProp;
     const mainRef = useRef<HTMLVideoElement | null>(null);
     const blurRef = useRef<HTMLVideoElement | null>(null);
     const secondRef = useRef<HTMLVideoElement | null>(null);

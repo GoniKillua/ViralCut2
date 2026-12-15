@@ -297,6 +297,9 @@ fn run_selftest(options: &Options) -> Result<(), String> {
         trim_silence: false,
         named_files: false,
         generate_covers: false,
+        webcam: None,
+        retention_pct: 50.0,
+        timed_banner: None,
         clip_subs: Default::default(),
         subs: SubtitleOptions {
             enabled: options.subs,

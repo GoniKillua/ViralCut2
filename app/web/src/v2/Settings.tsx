@@ -8,6 +8,7 @@ import { fmtBytes } from '@/lib/format';
 import { DEMO } from '@/lib/demo';
 import { cn } from '@/lib/utils';
 import type { EncoderId } from '@/lib/settings';
+import { ZernioSettingsSection } from './PublishPanel';
 
 const IS_WIN =
   typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent);
@@ -269,6 +270,7 @@ export function SettingsInspector() {
   return (
     <div className="panels">
       <div className="panel" style={{ display: 'flex', overflowY: 'auto' }}>
+        <ZernioSettingsSection />
         <div className="sec">
           <div className="sec-h">
             <div className="sec-t">Возможности платформы</div>

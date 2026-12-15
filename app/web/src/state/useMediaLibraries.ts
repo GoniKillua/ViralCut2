@@ -234,7 +234,7 @@ export function useMediaLibraries(setNotice: (msg: string | null) => void) {
       setNotice(null);
       setCompositionState(next);
       compositionRef.current = next;
-      if (next === 'clean' || next === 'blur') return;
+      if (next === 'clean' || next === 'blur' || next === 'webcam') return;
       if (!secondRef.current) {
         if (secondLibrary.length > 0) {
           const first = secondLibrary[0];
@@ -261,7 +261,9 @@ export function useMediaLibraries(setNotice: (msg: string | null) => void) {
     const file = { path: clean, duration: item.duration };
     setSecond(file);
     secondRef.current = file;
-    const nextComp = compositionRef.current === 'pip' ? 'pip' : 'dual';
+    const cur = compositionRef.current;
+    const nextComp: Composition =
+      cur === 'pip' || cur === 'full' || cur === 'webcam' ? cur : 'dual';
     setCompositionState(nextComp);
     compositionRef.current = nextComp;
   }, []);

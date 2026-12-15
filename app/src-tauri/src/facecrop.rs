@@ -142,6 +142,19 @@ pub fn analyze_clip_for_slot(
     zoom_pct: f64,
 ) -> Result<FaceTrajectory, String> {
     let Some(scanner) = find_vision_scan() else {
+        // Windows/Linux (и macOS без vision_scan): YuNet + слежение за говорящим.
+        if crate::yunet::available() {
+            return analyze_clip_yunet(
+                tc,
+                input,
+                start,
+                duration,
+                smooth_pct,
+                dead_zone_pct,
+                slot_aspect,
+                zoom_pct,
+            );
+        }
         return Ok(FaceTrajectory {
             points: vec![CropPoint { t: 0.0, x_percent: 50.0, detected: false }],
             avg_x_percent: 50.0,
@@ -253,6 +266,158 @@ pub fn analyze_clip_for_slot(
         }
     }
 
+    Ok(smooth_trajectory(&raw, smooth_pct, dead_zone_pct, 12.0))
+}
+
+/// Мини-патч области рта 8×8 (яркость): по разнице между кадрами ловим артикуляцию.
+fn mouth_patch(frame: &crate::yunet::Frame, face: &crate::yunet::Face) -> Option<[f32; 64]> {
+    let (w, h) = (frame.width as f32, frame.height as f32);
+    let fw = face.w.max(8.0);
+    let fh = face.h.max(8.0);
+    let x0 = (face.cx() - fw * 0.22).max(0.0);
+    let x1 = (face.cx() + fw * 0.22).min(w);
+    let y0 = (face.cy() + fh * 0.18).max(0.0);
+    let y1 = (face.cy() + fh * 0.42).min(h);
+    if x1 - x0 < 4.0 || y1 - y0 < 3.0 {
+        return None;
+    }
+    let mut patch = [0f32; 64];
+    for py in 0..8 {
+        for px in 0..8 {
+            let sx = (x0 + (px as f32 + 0.5) / 8.0 * (x1 - x0)).min(w - 1.0) as usize;
+            let sy = (y0 + (py as f32 + 0.5) / 8.0 * (y1 - y0)).min(h - 1.0) as usize;
+            patch[py * 8 + px] = frame.luma(sx, sy);
+        }
+    }
+    Some(patch)
+}
+
+/// Движение рта каждого лица относительно ближайшего лица прошлого кадра.
+fn mouth_motion(
+    prev: &[(crate::yunet::Face, Option<[f32; 64]>)],
+    cur: &[(crate::yunet::Face, Option<[f32; 64]>)],
+) -> Vec<f32> {
+    cur.iter()
+        .map(|(face, patch)| {
+            let Some(patch) = patch else { return 0.0 };
+            let mut best = 0.0;
+            let mut best_dist = f32::INFINITY;
+            for (pface, ppatch) in prev {
+                let Some(ppatch) = ppatch else { continue };
+                let dist = (pface.cx() - face.cx()).abs() + (pface.cy() - face.cy()).abs();
+                if dist > face.w * 1.2 || dist >= best_dist {
+                    continue;
+                }
+                best_dist = dist;
+                best = patch.iter().zip(ppatch.iter()).map(|(a, b)| (a - b).abs()).sum::<f32>() / 64.0;
+            }
+            best
+        })
+        .collect()
+}
+
+/// Кроп по лицам через YuNet: ~3 кадра/с, слежение за тем, кто говорит (движение рта),
+/// переключение на другого спикера не чаще раза в 2,5 с, затем то же сглаживание.
+#[allow(clippy::too_many_arguments)]
+fn analyze_clip_yunet(
+    tc: &Toolchain,
+    input: &Path,
+    start: f64,
+    duration: f64,
+    smooth_pct: f64,
+    dead_zone_pct: f64,
+    slot_aspect: f64,
+    zoom_pct: f64,
+) -> Result<FaceTrajectory, String> {
+    let info = crate::media::probe(tc, input)?;
+    let dur = duration.clamp(0.5, 600.0);
+    // Не больше ~150 кадров на клип: длинные клипы анализируются реже.
+    let fps = (150.0 / dur).clamp(0.5, 3.0);
+    let max_frames = (dur * fps).ceil() as usize + 1;
+    let frames = crate::yunet::grab_frames(
+        tc, input, info.width, info.height, start, dur, fps, 640, max_frames,
+    )?;
+    let empty = || FaceTrajectory {
+        points: vec![CropPoint { t: 0.0, x_percent: 50.0, detected: false }],
+        avg_x_percent: 50.0,
+        face_coverage_pct: 0.0,
+        max_speed_pct_per_sec: 0.0,
+        jumps: 0,
+        available: true,
+    };
+    if frames.is_empty() {
+        return Ok(empty());
+    }
+    let src_ar = if info.width > 0 && info.height > 0 {
+        info.width as f64 / info.height as f64
+    } else {
+        16.0 / 9.0
+    };
+    let step = 1.0 / fps;
+    let mut raw: Vec<(f64, Option<f64>)> = Vec::with_capacity(frames.len());
+    let mut prev: Vec<(crate::yunet::Face, Option<[f32; 64]>)> = Vec::new();
+    let mut speaker: Option<usize> = None;
+    let mut last_switch = -99.0_f64;
+    let mut prev_cx: Option<f32> = None;
+    for (idx, frame) in frames.iter().enumerate() {
+        let t = (idx as f64 * step).min(dur);
+        let mut faces = crate::yunet::detect(frame)?;
+        faces.retain(|f| f.score >= 0.5 && f.w >= 12.0);
+        if faces.is_empty() {
+            raw.push((t, None));
+            prev.clear();
+            continue;
+        }
+        faces.sort_by(|a, b| (b.w * b.h).partial_cmp(&(a.w * a.h)).unwrap_or(std::cmp::Ordering::Equal));
+        let cur: Vec<_> = faces.iter().map(|f| (*f, mouth_patch(frame, f))).collect();
+        let motion = mouth_motion(&prev, &cur);
+        let crop_w_px = (frame.height as f32 * slot_aspect as f32).min(frame.width as f32);
+        let mut sp = speaker.filter(|&s| s < faces.len()).unwrap_or(0);
+        if speaker.is_some() && faces.len() > 1 {
+            let best = (0..motion.len())
+                .max_by(|&a, &b| motion[a].partial_cmp(&motion[b]).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or(0);
+            let current = motion.get(sp).copied().unwrap_or(0.0);
+            let far = (faces[best].cx() - faces[sp].cx()).abs() > crop_w_px * 0.9;
+            // Переключаемся, только когда другой человек явно говорит, иначе кадр скачет.
+            let strong = motion[best] > (2.0f32).max(current * if far { 4.0 } else { 2.2 });
+            if best != sp && strong && t - last_switch > 2.5 {
+                sp = best;
+                last_switch = t;
+            }
+        } else if speaker.is_some() && faces.len() == 1 {
+            sp = 0;
+        }
+        // Без явного спикера держимся лица, ближайшего к прошлой позиции.
+        let mut primary = faces[sp];
+        if let (Some(pcx), true, 0) = (prev_cx, faces.len() > 1, sp) {
+            let ref_w = faces[0].w.max(1.0);
+            primary = *faces
+                .iter()
+                .min_by(|a, b| {
+                    let cost = |f: &crate::yunet::Face| {
+                        (f.cx() - pcx).abs() / frame.width as f32 + 0.35 * (1.0 - f.w / ref_w)
+                    };
+                    cost(a).partial_cmp(&cost(b)).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .unwrap_or(&faces[0]);
+        }
+        speaker = Some(sp);
+        prev_cx = Some(primary.cx());
+        // Два человека рядом в одном окне — держим обоих.
+        let near: Vec<_> = faces
+            .iter()
+            .filter(|f| (f.cx() - primary.cx()).abs() < crop_w_px * 0.95)
+            .collect();
+        let cx = if near.len() >= 2 {
+            near.iter().map(|f| f.cx()).sum::<f32>() / near.len() as f32
+        } else {
+            primary.cx()
+        };
+        let cx_norm = (cx / frame.width as f32) as f64;
+        raw.push((t, Some(face_cx_to_crop_percent(cx_norm, src_ar, slot_aspect, zoom_pct))));
+        prev = cur;
+    }
     Ok(smooth_trajectory(&raw, smooth_pct, dead_zone_pct, 12.0))
 }
 
