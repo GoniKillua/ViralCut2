@@ -4,7 +4,10 @@
 //! с субтитрами, всё локально.
 
 mod analyze;
+mod autopilot;
+mod banner_fx;
 mod bench;
+mod bocut_commands;
 mod commands;
 mod duration;
 mod export;
@@ -13,10 +16,13 @@ mod ffmpeg;
 mod media;
 mod media_server;
 mod platform;
+mod publisher;
 mod resources;
 mod selftest;
 mod subs;
 mod ytdlp;
+mod webcam;
+mod yunet;
 
 use tauri::{Emitter, LogicalSize, Manager};
 
@@ -147,6 +153,15 @@ fn run_app() -> Result<(), String> {
             commands::aux_status,
             commands::analyze_face_crop,
             commands::qa_dump,
+            bocut_commands::detect_webcam,
+            bocut_commands::pick_timed_banner,
+            bocut_commands::banner_preview,
+            bocut_commands::zernio_accounts,
+            bocut_commands::zernio_publish,
+            bocut_commands::autopilot_status,
+            bocut_commands::autopilot_set_config,
+            bocut_commands::autopilot_check_now,
+            bocut_commands::autopilot_clear_results,
         ])
         .build(tauri::generate_context!())
         .map_err(|err| format!("ошибка запуска окна: {err}"))?

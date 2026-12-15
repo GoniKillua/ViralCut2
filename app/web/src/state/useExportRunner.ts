@@ -6,6 +6,7 @@ import {
   type SetStateAction,
 } from 'react';
 
+import { bocutExportOptions, saveExportTemplate } from '@/lib/bocut';
 import { DEMO } from '@/lib/demo';
 import { clipFileName, stemOf, toCoreMoment } from '@/lib/export';
 import { awaitJobDone } from '@/lib/jobs';
@@ -235,8 +236,10 @@ export function useExportRunner({
       cropZoom: Number(cropCfg.zoom ?? 100),
       cropSmooth: Number(cropCfg.smooth ?? 70),
       cropDeadZone: Number(cropCfg.dead ?? 8),
+      ...bocutExportOptions(compositionRef.current),
     };
     window.__vcLastExportOptions = options;
+    saveExportTemplate(options);
 
     setExportState({
       status: 'running',

@@ -60,6 +60,11 @@ import type {
   SecondTag,
   ViewId,
 } from '@/types';
+import { WebcamSplitPanel } from './WebcamSplitPanel';
+import { FullRetentionPanel } from './FullRetentionPanel';
+import { TimedBannerPanel } from './TimedBannerPanel';
+import { loadSourceMode, saveSourceMode, type SourceMode } from '@/lib/sourceMode';
+import { AutopilotPanel, SourceModeSwitch } from './AutopilotPanel';
 
 const STEPS: { id: ViewId; label: string; icon: typeof Link2 }[] = [
   { id: 'source', label: 'Источник', icon: Link2 },
@@ -91,6 +96,7 @@ type TabId = (typeof TABS)[number]['id'];
 
 export function V2App() {
   const s = useSession();
+  const [sourceMode, setSourceMode] = useState<SourceMode>(loadSourceMode);
   const [libTag, setLibTag] = useState<'all' | SecondTag>('all');
   const [tab, setTab] = useState<TabId>(() => {
     const q = new URLSearchParams(window.location.search).get('tab');
@@ -1306,16 +1312,15 @@ export function V2App() {
                       <div className="sec-t">Композиция</div>
                       <span className="sec-note">одна на пачку</span>
                     </div>
-                    <div
-                      className="comps"
-                      style={{ gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 6 }}
-                    >
+                    <div className="comps" style={{ gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
                       {(
                         [
                           { id: 'clean', title: 'Чистая', cut: false },
                           { id: 'blur', title: 'Размытие', cut: false },
                           { id: 'dual', title: '50 / 50', cut: true },
                           { id: 'pip', title: 'PiP угол', cut: false },
+                          { id: 'webcam', title: 'Вебка + Экран', cut: true },
+                          { id: 'full', title: 'Фулл + залипалка', cut: true },
                         ] as { id: Composition; title: string; cut: boolean }[]
                       ).map(c => (
                         <button
@@ -1369,6 +1374,18 @@ export function V2App() {
                       ))}
                     </div>
                   </div>
+
+                  {s.composition === 'webcam' ? (
+                    <WebcamSplitPanel
+                      sourcePath={s.source?.path ?? null}
+                      duration={s.source?.info.duration ?? 0}
+                      time={s.moments.find(m => m.id === s.activeClipId)?.start ?? 0}
+                      hasSecond={Boolean(s.second)}
+                    />
+                  ) : null}
+                  {s.composition === 'full' ? (
+                    <FullRetentionPanel hasSecond={Boolean(s.second)} />
+                  ) : null}
 
                   <div className="sec">
                     <div className="sec-h">
@@ -2202,6 +2219,7 @@ export function V2App() {
 
               {tab === 'banner' && (
                 <div className="panel" style={{ display: 'flex', overflowY: 'auto' }}>
+                  <TimedBannerPanel />
                   <div className="sec">
                     <div className="sec-h">
                       <div className="sec-t">PNG-баннер</div>
@@ -2569,12 +2587,26 @@ export function V2App() {
           </aside>
 
           {/* ---------- экран Источник ---------- */}
-          <main className="stage" style={{ display: view === 'source' ? 'flex' : 'none' }}>
-            <SourceStage
-              active={view === 'source'}
-              onMoments={() => setView('moments')}
-              onEditor={() => setView('editor')}
+          <main
+            className="stage"
+            style={{ display: view === 'source' ? 'flex' : 'none', flexDirection: 'column' }}
+          >
+            <SourceModeSwitch
+              mode={sourceMode}
+              onChange={m => {
+                setSourceMode(m);
+                saveSourceMode(m);
+              }}
             />
+            {sourceMode === 'auto' ? (
+              <AutopilotPanel />
+            ) : (
+              <SourceStage
+                active={view === 'source'}
+                onMoments={() => setView('moments')}
+                onEditor={() => setView('editor')}
+              />
+            )}
           </main>
           <aside className="inspector" style={{ display: view === 'source' ? 'flex' : 'none' }}>
             <SourceInspector

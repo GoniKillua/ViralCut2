@@ -19,6 +19,7 @@ import { useSession } from '@/state';
 import { fmtBytes, fmtClock, plural } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { Format } from '@/types';
+import { PublishPanel } from './PublishPanel';
 import { HookBadge, LiveCaption } from './V2App';
 
 const PLATFORMS: { id: string; label: string; note: string; format: Format }[] = [
@@ -578,7 +579,11 @@ export function ExportInspector() {
                         ? '50/50'
                         : s.composition === 'blur'
                           ? 'blur'
-                          : 'одно'}
+                          : s.composition === 'webcam'
+                            ? 'вебка+экран'
+                            : s.composition === 'full'
+                              ? 'фулл+залипалка'
+                              : 'одно'}
                     {exported?.coverPath ? ' · обложка' : ''}
                   </div>
                 </div>
@@ -613,6 +618,8 @@ export function ExportInspector() {
             </div>
           )}
         </div>
+
+        <PublishPanel files={done ? s.exportState.files : []} />
 
         <div className="insp-foot">
           <div className="foot-note">

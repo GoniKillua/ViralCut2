@@ -161,6 +161,77 @@ pub struct ExportOptions {
     /// Сохранять ли готовую вертикальную обложку (`*_cover.jpg`) рядом с каждым MP4.
     #[serde(default)]
     pub generate_covers: bool,
+    /// Сплит «Вебка + Экран» (композиция `webcam`).
+    #[serde(default)]
+    pub webcam: Option<WebcamSplit>,
+    /// Доля залипалки (второго видео) снизу в композиции `full`, % высоты (35..65).
+    #[serde(default = "default_retention_pct")]
+    pub retention_pct: f64,
+    /// Однократный баннер с озвучкой и приглушением основного звука.
+    #[serde(default)]
+    pub timed_banner: Option<crate::banner_fx::TimedBannerOptions>,
+}
+
+/// Регион вебки (доли 0..1 исходника) и раскладка сплита.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebcamSplit {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    /// Высота зоны вебки, % кадра (20..70, по умолчанию 35).
+    #[serde(default = "default_cam_pct")]
+    pub cam_pct: f64,
+    /// Вебка сверху (иначе снизу).
+    #[serde(default = "default_true")]
+    pub cam_top: bool,
+    /// Линия-разделитель между зонами.
+    #[serde(default)]
+    pub separator: bool,
+    #[serde(default = "default_sep_color")]
+    pub sep_color: String,
+    /// Вместо экрана игры под вебкой — второе видео (залипалка).
+    #[serde(default)]
+    pub retention: bool,
+}
+
+fn default_cam_pct() -> f64 {
+    35.0
+}
+fn default_sep_color() -> String {
+    "white".to_string()
+}
+fn default_retention_pct() -> f64 {
+    50.0
+}
+
+/// Дополнительные раскладки кадра, перенесённые из boCut.
+#[derive(Debug, Clone, Default)]
+pub struct LayoutExtra {
+    pub webcam: Option<WebcamSplit>,
+    pub retention_pct: f64,
+}
+
+impl WebcamSplit {
+    /// Регион обрезан до кадра и не меньше 2 % по каждой стороне.
+    fn region(&self) -> (f64, f64, f64, f64) {
+        let fix = |v: f64, d: f64| if v.is_finite() { v } else { d };
+        let x = fix(self.x, 0.69).clamp(0.0, 0.98);
+        let y = fix(self.y, 0.66).clamp(0.0, 0.98);
+        let w = fix(self.w, 0.30).clamp(0.02, 1.0 - x);
+        let h = fix(self.h, 0.33).clamp(0.02, 1.0 - y);
+        (x, y, w, h)
+    }
+
+    fn sep_color_safe(&self) -> String {
+        let c = self.sep_color.trim();
+        if !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '#') {
+            c.replace('#', "0x")
+        } else {
+            "white".to_string()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -385,11 +456,23 @@ pub fn export(
     let format = Format::parse(&options.format)?;
 
     let comp_norm = options.composition.trim().to_ascii_lowercase();
-    let second = if comp_norm == "blur" || comp_norm == "clean" {
+    let webcam_needs_second = options.webcam.as_ref().map(|w| w.retention).unwrap_or(false);
+    let second = if comp_norm == "blur"
+        || comp_norm == "clean"
+        || (comp_norm == "webcam" && !webcam_needs_second)
+    {
         None
     } else {
         optional_file(options.second_video.as_deref(), "второе видео")?
     };
+    if comp_norm == "webcam" && options.webcam.is_none() {
+        return Err("сплит «Вебка + Экран»: выделите область вебки или нажмите «Найти вебку»".to_string());
+    }
+    let layout_extra = LayoutExtra {
+        webcam: if comp_norm == "webcam" { options.webcam.clone() } else { None },
+        retention_pct: options.retention_pct,
+    };
+    let mut banner_notes: Vec<String> = Vec::new();
     let second_duration = second
         .as_deref()
         .and_then(|p| media::probe(tc, p).ok())
@@ -562,7 +645,10 @@ pub fn export(
         }
 
         // Плавный авто-кроп по лицу (для режимов с обрезкой кадра; в режиме blur кадр виден целиком).
-        let crop_x_expr: Option<String> = if options.crop_track && comp_norm != "blur" && !has_jump_cuts {
+        let crop_x_expr: Option<String> = if options.crop_track
+            && !matches!(comp_norm.as_str(), "blur" | "webcam" | "full")
+            && !has_jump_cuts
+        {
             let (out_w, out_h) = format.dims();
             let split_dual = second.is_some()
                 && match comp_norm.as_str() {
@@ -618,6 +704,7 @@ pub fn export(
                     options.crop_zoom,
                     crop_x_expr.as_deref(),
                     subs_filter.as_deref(),
+                    &layout_extra,
                     enc,
                     &output,
                 )
@@ -647,6 +734,7 @@ pub fn export(
                     music.as_deref(),
                     options.music_volume,
                     options.music_ducking,
+                    &layout_extra,
                     enc,
                     &output,
                 )
@@ -685,13 +773,28 @@ pub fn export(
         }
         rendered?;
 
-        let size_bytes = fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
-        if size_bytes < 1024 {
+        if fs::metadata(&output).map(|m| m.len()).unwrap_or(0) < 1024 {
             return Err(format!(
                 "ffmpeg создал пустой файл: {} — проверьте исходник и наложения",
                 output.display()
             ));
         }
+
+        // Баннер с озвучкой: второй проход по готовому клипу (пауза в речи + ducking).
+        if let Some(tb) = options.timed_banner.as_ref().filter(|b| b.enabled && !b.path.trim().is_empty()) {
+            let speech = clip_speech_intervals(srt_cues.as_deref(), start, end, has_jump_cuts, eff_speed);
+            let (out_w, out_h) = format.dims();
+            match crate::banner_fx::apply(tc, &output, out_duration, out_w, out_h, tb, &speech, encoder) {
+                Ok((bs, be)) => banner_notes.push(format!(
+                    "Клип {:02}: баннер с озвучкой {:.1}–{:.1} с",
+                    index + 1,
+                    bs,
+                    be
+                )),
+                Err(err) => banner_notes.push(format!("Клип {:02}: баннер пропущен — {err}", index + 1)),
+            }
+        }
+        let size_bytes = fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
 
         let cover_path = if options.generate_covers {
             let cov = output.with_file_name(format!(
@@ -741,6 +844,9 @@ pub fn export(
         });
     }
 
+    if !banner_notes.is_empty() {
+        passport_blocks.push(format!("=== Баннер с озвучкой ===\n{}\n", banner_notes.join("\n")));
+    }
     if !passport_blocks.is_empty() {
         let _ = fs::write(
             folder.join("ПАСПОРТ_ПАЧКИ.txt"),
@@ -972,6 +1078,7 @@ fn build_args_with_offset(
         100.0,
         crop_x_expr,
         subs_filter,
+        &LayoutExtra::default(),
         encoder,
         output,
     )
@@ -997,6 +1104,7 @@ fn build_args_with_offset_crop(
     crop_zoom: f64,
     crop_x_expr: Option<&str>,
     subs_filter: Option<&str>,
+    extra: &LayoutExtra,
     encoder: &str,
     output: &Path,
 ) -> Vec<String> {
@@ -1049,6 +1157,7 @@ fn build_args_with_offset_crop(
         crop_zoom,
         crop_x_expr,
         subs_filter,
+        extra,
     );
     if is_vulkan {
         graph.push_str(";[v]format=nv12,hwupload[vvk]");
@@ -1156,6 +1265,7 @@ fn build_args_advanced(
     music: Option<&Path>,
     music_volume: f64,
     music_ducking: bool,
+    extra: &LayoutExtra,
     encoder: &str,
     output: &Path,
 ) -> Vec<String> {
@@ -1288,6 +1398,7 @@ fn build_args_advanced(
         crop_zoom,
         crop_x_expr,
         subs_filter,
+        extra,
     );
     graph_parts.push(v_graph);
 
@@ -1398,6 +1509,37 @@ fn build_args_advanced(
     }
     args.push(output.to_string_lossy().into_owned());
     args
+}
+
+/// Интервалы речи в шкале готового клипа (слова, если есть, иначе реплики).
+/// При вырезанных паузах шкала нелинейна — тогда отдаём пусто и баннер встаёт в центр окна.
+fn clip_speech_intervals(
+    cues: Option<&[subs::Cue]>,
+    start: f64,
+    end: f64,
+    has_jump_cuts: bool,
+    speed: f64,
+) -> Vec<(f64, f64)> {
+    let Some(cues) = cues else { return Vec::new() };
+    if has_jump_cuts {
+        return Vec::new();
+    }
+    let spd = if speed.is_finite() && speed > 0.1 { speed } else { 1.0 };
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for cue in cues.iter().filter(|c| c.end > start && c.start < end) {
+        if cue.words.is_empty() {
+            out.push((cue.start, cue.end));
+        } else {
+            out.extend(cue.words.iter().map(|w| (w.start, w.end)));
+        }
+    }
+    out.retain(|(a, b)| *b > start && *a < end);
+    let mut mapped: Vec<(f64, f64)> = out
+        .into_iter()
+        .map(|(a, b)| (((a - start).max(0.0)) / spd, ((b.min(end) - start).max(0.0)) / spd))
+        .collect();
+    mapped.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    mapped
 }
 
 /// Находит речевые интервалы внутри отрезка клипа (0..duration), вырезая глухие паузы >= 0.6 с.
@@ -1704,6 +1846,7 @@ pub fn filter_graph_mode(
         100.0,
         crop_x_expr,
         subs_filter,
+        &LayoutExtra::default(),
     )
 }
 
@@ -1722,11 +1865,15 @@ fn filter_graph_custom_source_with_crop(
     crop_zoom: f64,
     crop_x_expr: Option<&str>,
     subs_filter: Option<&str>,
+    extra: &LayoutExtra,
 ) -> String {
     let (width, height) = format.dims();
     let mut parts: Vec<String> = Vec::new();
     let comp = composition.trim().to_ascii_lowercase();
-    let is_blur = comp == "blur";
+    // «Фулл + залипалка» без второго видео честно откатывается к размытому фону.
+    let is_full = comp == "full" && has_second;
+    let webcam = if comp == "webcam" { extra.webcam.as_ref() } else { None };
+    let is_blur = comp == "blur" || (comp == "full" && !has_second);
     let use_second = has_second && !is_blur;
     let split = use_second
         && match comp.as_str() {
@@ -1735,8 +1882,65 @@ fn filter_graph_custom_source_with_crop(
             _ => format == Format::Vertical,
         };
     let base_h = if split { even(height / 2) } else { height };
+    // Второе видео уже встроено в специальную раскладку (вебка+залипалка, фулл+залипалка).
+    let mut second_consumed = false;
 
-    if is_blur {
+    if let Some(cam) = webcam {
+        let (rx, ry, rw, rh) = cam.region();
+        let pct = if cam.cam_pct.is_finite() { cam.cam_pct.clamp(20.0, 70.0) } else { 35.0 };
+        let h_cam = even((height as f64 * pct / 100.0).round() as u32).clamp(2, height - 2);
+        let h_other = height - h_cam;
+        let cx = if crop_x.is_finite() { crop_x.clamp(0.0, 100.0) } else { 50.0 };
+        let with_retention = cam.retention && use_second;
+        let cam_src = if with_retention {
+            format!("[{v_src}]fps=30")
+        } else {
+            parts.push(format!("[{v_src}]fps=30,split=2[v_cam][v_scr]"));
+            "[v_cam]".to_string()
+        };
+        let cam_sep = if with_retention { "," } else { "" };
+        parts.push(format!(
+            "{cam_src}{cam_sep}crop=w=trunc(iw*{rw:.4}/2)*2:h=trunc(ih*{rh:.4}/2)*2:x=trunc(iw*{rx:.4}):y=trunc(ih*{ry:.4}),\
+             scale={width}:{h_cam}:force_original_aspect_ratio=increase:flags=bicubic,crop={width}:{h_cam},setsar=1[cam]"
+        ));
+        let other = if with_retention {
+            second_consumed = true;
+            parts.push(format!(
+                "[1:v]scale={width}:{h_other}:force_original_aspect_ratio=increase,crop={width}:{h_other},setsar=1,fps=30[scr]"
+            ));
+            "scr"
+        } else {
+            parts.push(format!(
+                "[v_scr]scale={width}:{h_other}:force_original_aspect_ratio=increase:flags=bicubic,\
+                 crop={width}:{h_other}:(iw-{width})*{:.4}:(ih-{h_other})/2,setsar=1[scr]",
+                cx / 100.0
+            ));
+            "scr"
+        };
+        let (top, bottom, top_h) = if cam.cam_top { ("cam", other, h_cam) } else { (other, "cam", h_other) };
+        let mut chain = format!("[{top}][{bottom}]vstack=inputs=2");
+        if cam.separator {
+            chain.push_str(&format!(
+                ",drawbox=x=0:y={}:w={width}:h=6:color={}:t=fill",
+                top_h.saturating_sub(3),
+                cam.sep_color_safe()
+            ));
+        }
+        parts.push(format!("{chain},setsar=1[base0]"));
+    } else if is_full {
+        let pct = if extra.retention_pct.is_finite() { extra.retention_pct.clamp(35.0, 65.0) } else { 50.0 };
+        let bot_h = even((height as f64 * pct / 100.0).round() as u32).clamp(2, height - 2);
+        let top_h = height - bot_h;
+        second_consumed = true;
+        parts.push(format!(
+            "[{v_src}]fps=30,split=2[fr_bg0][fr_fg0];\
+             [fr_bg0]scale={width}:{top_h}:force_original_aspect_ratio=increase,crop={width}:{top_h},boxblur=20:2,eq=brightness=-0.12[fr_bg];\
+             [fr_fg0]scale={width}:{top_h}:force_original_aspect_ratio=decrease,setsar=1[fr_fg];\
+             [fr_bg][fr_fg]overlay=(W-w)/2:(H-h)/2,setsar=1[fr_top];\
+             [1:v]scale={width}:{bot_h}:force_original_aspect_ratio=increase,crop={width}:{bot_h},setsar=1,fps=30[fr_bot];\
+             [fr_top][fr_bot]vstack=inputs=2,setsar=1[base0]"
+        ));
+    } else if is_blur {
         parts.push(format!(
             "[{v_src}]fps=30,split=2[bg0][fg0];\
              [bg0]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=22:2,eq=brightness=-0.15[bg];\
@@ -1779,7 +1983,11 @@ fn filter_graph_custom_source_with_crop(
     let mut last = "base0".to_string();
     let mut input_index = 1usize;
 
-    if use_second {
+    if second_consumed {
+        input_index += 1;
+    } else if use_second && webcam.is_some() {
+        // Вебка без залипалки: второе видео во входы не попадает (см. export()).
+    } else if use_second {
         let (pip_w, pip_h, x, y) = if split {
             let bottom_h = height - base_h;
             (width, even(bottom_h), 0, base_h)
@@ -2192,6 +2400,9 @@ mod tests {
             trim_silence: false,
             named_files: false,
             generate_covers: false,
+            webcam: None,
+            retention_pct: 50.0,
+            timed_banner: None,
         };
 
         let result = export(&tc, &options, &mut |_| {}).expect("экспорт с субтитрами");
@@ -2289,6 +2500,7 @@ mod tests {
             130.0,
             None,
             None,
+            &LayoutExtra::default(),
         );
         // 1080 * 1.3 = 1404, 1920 * 1.3 = 2496
         assert!(g.contains("scale=1404:2496:force_original_aspect_ratio=increase"), "g={g}");
@@ -2325,6 +2537,7 @@ mod tests {
             100.0,
             None,
             None,
+            &LayoutExtra::default(),
             "h264_videotoolbox",
             Path::new("/tmp/vc-out.mp4"),
         );
@@ -2403,6 +2616,9 @@ mod tests {
             trim_silence: false,
             named_files: true,
             generate_covers: true,
+            webcam: None,
+            retention_pct: 50.0,
+            timed_banner: None,
         };
 
         let res = export(&tc, &options, &mut |_| {}).expect("продвинутый экспорт проходит");
@@ -2415,6 +2631,142 @@ mod tests {
         let info = media::probe(&tc, Path::new(&f.path)).unwrap();
         assert_eq!((info.width, info.height), (1080, 1920));
         assert!(info.has_audio);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webcam_split_graph_crops_region_and_stacks() {
+        let extra = LayoutExtra {
+            webcam: Some(WebcamSplit {
+                x: 0.7,
+                y: 0.65,
+                w: 0.28,
+                h: 0.33,
+                cam_pct: 35.0,
+                cam_top: true,
+                separator: true,
+                sep_color: "#ff0000".into(),
+                retention: false,
+            }),
+            retention_pct: 50.0,
+        };
+        let g = filter_graph_custom_source_with_crop(
+            "0:v", Format::Vertical, false, "webcam", None, 50.0, 86.0, 40.0, 50.0, 50.0, 100.0, None, None, &extra,
+        );
+        assert!(g.contains("x=trunc(iw*0.7000)"), "{g}");
+        assert!(g.contains("scale=1080:672"), "зона вебки 35 %: {g}");
+        assert!(g.contains("scale=1080:1248"), "зона экрана: {g}");
+        assert!(g.contains("[cam][scr]vstack"));
+        assert!(g.contains("drawbox=x=0:y=669") && g.contains("color=0xff0000"));
+    }
+
+    #[test]
+    fn full_retention_graph_uses_second_video_below() {
+        let extra = LayoutExtra { webcam: None, retention_pct: 40.0 };
+        let g = filter_graph_custom_source_with_crop(
+            "0:v", Format::Vertical, true, "full", Some((400, 100)), 50.0, 86.0, 40.0, 50.0, 50.0, 100.0, None, None, &extra,
+        );
+        assert!(g.contains("[1:v]scale=1080:768"), "залипалка 40 %: {g}");
+        assert!(g.contains("[fr_top][fr_bot]vstack"));
+        // Баннер — следующий вход после залипалки.
+        assert!(g.contains("[2:v]scale="), "{g}");
+        // Без второго видео — откат к размытию.
+        let g2 = filter_graph_custom_source_with_crop(
+            "0:v", Format::Vertical, false, "full", None, 50.0, 86.0, 40.0, 50.0, 50.0, 100.0, None, None, &extra,
+        );
+        assert!(g2.contains("boxblur") && !g2.contains("[1:v]"), "{g2}");
+    }
+
+    #[test]
+    fn exports_webcam_split_with_voiced_green_banner() {
+        let _guard = crate::ffmpeg::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(tc) = Toolchain::discover() else {
+            return;
+        };
+        // В CI вместо ffmpeg лежат пустые заглушки — тогда тест молча пропускается.
+        let ffmpeg_works = std::process::Command::new(&tc.ffmpeg)
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ffmpeg_works {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("vc2-test-cam-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        let source = dir.join("stream.mp4");
+        let banner = dir.join("promo_green.mp4");
+        let run = |args: &[&str], out: &Path| {
+            let st = std::process::Command::new(&tc.ffmpeg)
+                .args(["-loglevel", "error", "-y"])
+                .args(args)
+                .arg(out)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        };
+        run(
+            &[
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=24",
+                "-f", "lavfi", "-i", "sine=frequency=300:duration=24",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+            ],
+            &source,
+        );
+        // Баннер: зелёный фон + красный прямоугольник + озвучка 3 с.
+        run(
+            &[
+                "-f", "lavfi", "-i", "color=c=0x00B140:size=320x120:rate=30:duration=3",
+                "-f", "lavfi", "-i", "sine=frequency=880:duration=3",
+                "-vf", "drawbox=x=100:y=30:w=120:h=60:color=red:t=fill",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            ],
+            &banner,
+        );
+        let options: ExportOptions = serde_json::from_value(serde_json::json!({
+            "input": source.to_string_lossy(),
+            "project": "cam-pack",
+            "format": "9:16",
+            "moments": [{"id": 1, "start": 0.0, "end": 22.0, "duration": 22.0, "score": 90,
+                          "loudness": -18.0, "speechRatio": 0.9, "basis": "speech"}],
+            "composition": "webcam",
+            "webcam": {"x": 0.7, "y": 0.65, "w": 0.28, "h": 0.33, "camPct": 35, "camTop": true},
+            "outputDir": dir.to_string_lossy(),
+            "encoder": "libx264",
+            "timedBanner": {"enabled": true, "path": banner.to_string_lossy(), "keyMode": "green",
+                             "y": 50, "scale": 60, "duck": 20}
+        }))
+        .expect("опции");
+        let res = export(&tc, &options, &mut |_| {}).expect("экспорт сплита с баннером");
+        let f = &res.files[0];
+        let info = media::probe(&tc, Path::new(&f.path)).unwrap();
+        assert_eq!((info.width, info.height), (1080, 1920));
+        assert!(info.has_audio);
+        assert!((info.duration - 22.0).abs() < 0.6, "длительность {}", info.duration);
+        let passport = fs::read_to_string(dir.join("ПАСПОРТ_ПАЧКИ.txt")).unwrap();
+        assert!(passport.contains("баннер с озвучкой"), "{passport}");
+        // Зелёный фон вырезан: в момент вставки в центре кадра есть красный баннер без зелени.
+        let frames = crate::yunet::grab_frames_at(&tc, Path::new(&f.path), 1080, 1920, &[15.5], 108);
+        let fr = &frames[0];
+        let (mut red, mut green) = (0, 0);
+        // Только прямоугольник баннера (60 % ширины по центру): у testsrc2 есть свои зелёные полосы.
+        let (bx0, bx1) = (fr.width * 22 / 100, fr.width * 78 / 100);
+        let bh = fr.width * 60 / 100 * 120 / 320;
+        let (by0, by1) = (fr.height / 2 - bh / 2 + 1, fr.height / 2 + bh / 2 - 1);
+        for y in by0..by1 {
+            for x in bx0..bx1 {
+                let [r, g, b] = fr.rgb(x, y);
+                if r > 180 && g < 80 && b < 80 {
+                    red += 1;
+                }
+                if g > 150 && r < 60 && b < 110 && (g as i32 - r as i32) > 100 {
+                    green += 1;
+                }
+            }
+        }
+        assert!(red > 20, "баннер виден: red={red}");
+        assert!(green < 15, "зелёный фон удалён: green={green}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

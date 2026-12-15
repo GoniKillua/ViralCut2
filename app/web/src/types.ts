@@ -125,7 +125,8 @@ export type AnalysisState = {
 };
 
 export type Format = '9:16' | '4:5' | '1:1' | '4:3' | '16:9' | '21:9' | '3:4' | '2:3';
-export type Composition = 'clean' | 'blur' | 'dual' | 'pip';
+/** `webcam` — сплит «Вебка + Экран», `full` — «Фулл + залипалка» (перенесено из boCut). */
+export type Composition = 'clean' | 'blur' | 'dual' | 'pip' | 'webcam' | 'full';
 
 export type MusicItem = {
   path: string;
