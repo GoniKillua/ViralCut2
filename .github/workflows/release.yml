@@ -64,6 +64,16 @@ jobs:
           workspaces: app/src-tauri -> target
 
       # ── Windows x64 resources (FFmpeg GPL w/ NVENC+AMF+QSV+Vulkan+MF, yt-dlp, whisper.cpp Vulkan) ──
+      # В новых образах windows-latest в Git Bash больше нет unzip, а setup-vulkan-sdk им пользуется.
+      - name: Provide unzip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install unzip failed" }
+          }
+
       - name: Install Vulkan SDK (Windows)
         if: runner.os == 'Windows'
         uses: humbletim/setup-vulkan-sdk@v1.2.1
