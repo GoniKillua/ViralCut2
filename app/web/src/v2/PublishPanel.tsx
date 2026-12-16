@@ -335,7 +335,10 @@ export function PublishPanel({ files }: { files: ExportedFile[] }) {
                     minWidth: 0,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
+                    // Ошибку показываем целиком и даём выделить/скопировать.
+                    whiteSpace: statuses[i]?.startsWith('✗') ? 'normal' : 'nowrap',
+                    wordBreak: 'break-word',
+                    userSelect: 'text',
                     color: statuses[i]?.startsWith('✗') ? '#f5a524' : 'var(--v2-text2)',
                   }}
                   title={statuses[i] ?? f.path}

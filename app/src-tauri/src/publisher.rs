@@ -131,6 +131,23 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
+/// Повторяет запрос при сетевых сбоях (обрыв, таймаут), до 3 попыток с паузой 2 и 4 с.
+/// HTTP-ответы с ошибкой не повторяются — их разбирает `handle`.
+fn with_retry(
+    mut send: impl FnMut() -> Result<ureq::Response, ureq::Error>,
+) -> Result<ureq::Response, ureq::Error> {
+    let mut attempt = 0u64;
+    loop {
+        match send() {
+            Err(ureq::Error::Transport(_)) if attempt < 2 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_secs(2 * attempt));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn error_detail(body: &Value, raw: &str) -> String {
     for k in ["message", "error", "detail"] {
         if let Some(s) = body.get(k).and_then(|v| v.as_str()) {
@@ -234,13 +251,13 @@ pub fn upload_media(key: &str, path: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("файл клипа недоступен: {e}"))?;
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("clip.mp4");
     let ctype = content_type(path);
-    let presign = handle(
+    let presign = handle(with_retry(|| {
         agent()
             .post(&endpoint("/media/presign"))
             .set("Authorization", &format!("Bearer {key}"))
             .set("Accept", "application/json")
-            .send_json(json!({"filename": name, "contentType": ctype, "size": meta.len()})),
-    )?;
+            .send_json(json!({"filename": name, "contentType": ctype, "size": meta.len()}))
+    }))?;
     let upload_url = presign.get("uploadUrl").and_then(|v| v.as_str()).ok_or("Zernio не вернул URL загрузки")?;
     let public_url = presign
         .get("publicUrl")
@@ -248,13 +265,16 @@ pub fn upload_media(key: &str, path: &Path) -> Result<String, String> {
         .and_then(|v| v.as_str())
         .ok_or("Zernio не вернул публичный URL медиа")?
         .to_string();
-    let file = std::fs::File::open(path).map_err(|e| format!("не удалось открыть клип: {e}"))?;
+    std::fs::File::open(path).map_err(|e| format!("не удалось открыть клип: {e}"))?;
     // Без Authorization: подписанный URL уже содержит подпись.
-    let resp = agent()
-        .put(upload_url)
-        .set("Content-Type", ctype)
-        .set("Content-Length", &meta.len().to_string())
-        .send(file);
+    let resp = with_retry(|| {
+        let file = std::fs::File::open(path).map_err(ureq::Error::from)?;
+        agent()
+            .put(upload_url)
+            .set("Content-Type", ctype)
+            .set("Content-Length", &meta.len().to_string())
+            .send(file)
+    });
     match resp {
         Ok(_) => Ok(public_url),
         Err(ureq::Error::Status(code, _)) => Err(format!("загрузка медиа не удалась: HTTP {code}")),
