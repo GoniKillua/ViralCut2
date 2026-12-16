@@ -96,8 +96,56 @@ fn api_base() -> String {
         .unwrap_or_else(|| DEFAULT_API_BASE.to_string())
 }
 
+/// Запасные адреса того же API (разные IP Vercel): у части провайдеров
+/// основной адрес периодически недоступен (os error 10060 / таймаут TLS).
+const FALLBACK_API_BASES: [&str; 2] = ["https://api.zernio.com/api/v1", "https://getlate.dev/api/v1"];
+
+/// Адрес, который ответил последним — с него и начинаем следующие запросы.
+static PREFERRED_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn api_bases() -> Vec<String> {
+    if std::env::var("ZERNIO_API_URL").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        return vec![api_base()];
+    }
+    let mut bases: Vec<String> = Vec::new();
+    if let Some(p) = PREFERRED_BASE.lock().ok().and_then(|g| g.clone()) {
+        bases.push(p);
+    }
+    for b in std::iter::once(DEFAULT_API_BASE).chain(FALLBACK_API_BASES) {
+        if !bases.iter().any(|x| x == b) {
+            bases.push(b.to_string());
+        }
+    }
+    bases
+}
+
+/// Отправляет запрос к API, при сетевом сбое пробует запасные адреса.
+fn call_api(
+    path: &str,
+    mut send: impl FnMut(&str) -> Result<ureq::Response, ureq::Error>,
+) -> Result<ureq::Response, ureq::Error> {
+    let mut last = None;
+    for base in api_bases() {
+        let url = endpoint_on(&base, path);
+        match with_retry(|| send(&url)) {
+            Err(e @ ureq::Error::Transport(_)) => last = Some(e),
+            other => {
+                if let Ok(mut g) = PREFERRED_BASE.lock() {
+                    *g = Some(base);
+                }
+                return other;
+            }
+        }
+    }
+    Err(last.expect("api_bases() is never empty"))
+}
+
+#[cfg(test)]
 fn endpoint(path: &str) -> String {
-    let base = api_base();
+    endpoint_on(&api_base(), path)
+}
+
+fn endpoint_on(base: &str, path: &str) -> String {
     let clean = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
     if base.ends_with("/v1") {
         format!("{base}{clean}")
@@ -216,11 +264,13 @@ fn normalize_account(raw: &Value) -> Option<Account> {
 pub fn list_accounts(api_key: &str) -> Result<Vec<Account>, String> {
     let key = resolve_key(api_key)?;
     let body = handle(
-        agent()
-            .get(&endpoint("/accounts"))
-            .set("Authorization", &format!("Bearer {key}"))
-            .set("Accept", "application/json")
-            .call(),
+        call_api("/accounts", |url| {
+            agent()
+                .get(url)
+                .set("Authorization", &format!("Bearer {key}"))
+                .set("Accept", "application/json")
+                .call()
+        }),
     )?;
     let list = if let Some(arr) = body.as_array() {
         arr.clone()
@@ -251,9 +301,9 @@ pub fn upload_media(key: &str, path: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("файл клипа недоступен: {e}"))?;
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("clip.mp4");
     let ctype = content_type(path);
-    let presign = handle(with_retry(|| {
+    let presign = handle(call_api("/media/presign", |url| {
         agent()
-            .post(&endpoint("/media/presign"))
+            .post(url)
             .set("Authorization", &format!("Bearer {key}"))
             .set("Accept", "application/json")
             .send_json(json!({"filename": name, "contentType": ctype, "size": meta.len()}))
@@ -381,14 +431,14 @@ pub fn publish(req: &PublishRequest) -> Result<Value, String> {
     let media_url = upload_media(&key, &path)?;
     let body = build_post_body(req, &media_url)?;
     let idem = idempotency_key(&path, &req.accounts, req.schedule_at.as_deref());
-    handle(
+    handle(call_api("/posts", |url| {
         agent()
-            .post(&endpoint("/posts"))
+            .post(url)
             .set("Authorization", &format!("Bearer {key}"))
             .set("Accept", "application/json")
             .set("Idempotency-Key", &idem)
-            .send_json(body),
-    )
+            .send_json(body.clone())
+    }))
 }
 
 #[cfg(test)]
